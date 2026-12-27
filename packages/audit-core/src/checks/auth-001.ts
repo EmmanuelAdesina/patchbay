@@ -59,13 +59,17 @@ export const auth001: Check = {
       ]
     }
 
+    // Observed call behaviour outranks inferred name/annotation shape:
+    // a refused call is direct evidence, a read-shaped name is a guess.
+    const callEvidence = anonymousCallEvidence(r)
+
     // Operator-declared read-only via MCP tool annotations (every tool
     // carries readOnlyHint: true and none carries destructiveHint: true).
     // Spec says annotations are UX hints not security guarantees, so this
     // is a MEDIUM-confidence signal; ANNOTATIONS-001 fires in parallel on
     // any tool whose name contradicts the annotation, so a server that
     // lies here still catches a separate medium finding.
-    if (allToolsReadOnlyAnnotated(r.tools)) {
+    if (callEvidence !== 'refused' && allToolsReadOnlyAnnotated(r.tools)) {
       return [
         {
           id: 'AUTH-001',
@@ -88,7 +92,7 @@ export const auth001: Check = {
     // preferred. If this misses (e.g. the server does mutate state via a
     // read-shaped tool name like `get_processed_quote`), the operator is
     // invited to tell us so we can tune the heuristic.
-    if (isReadOnlyCatalog(r.tools)) {
+    if (callEvidence !== 'refused' && isReadOnlyCatalog(r.tools)) {
       return [
         {
           id: 'AUTH-001',
@@ -133,9 +137,6 @@ export const auth001: Check = {
       ]
     }
 
-    // tools/list answering without credentials does not show that tools can
-    // be CALLED without credentials. Use what the probe observed.
-    const callEvidence = anonymousCallEvidence(r)
     if (callEvidence === 'refused') {
       return [
         {

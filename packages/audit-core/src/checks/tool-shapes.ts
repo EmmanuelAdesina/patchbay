@@ -32,6 +32,17 @@ export const HEAVY_WRITES = new Set([
 // `execute_sql` (client-local by convention: scanner cannot prove the SQL
 // runs against third-party state without issuing a destructive call). Heavy-
 // write intent names like `send_payment`, `delete_user` still flag critical.
+// Verbs that mutate state but are absent from WRITES, so a name built only
+// from these was previously read as a public read-only catalog.
+export const SUSPECT_WRITES = new Set([
+  'nuke', 'flush', 'mutate', 'purge', 'wipe', 'erase', 'upsert', 'sync',
+  'trigger', 'dispatch', 'enqueue', 'rotate', 'reset', 'overwrite', 'merge',
+  'move', 'rename', 'upload', 'import', 'ingest', 'migrate', 'schedule',
+  'assign', 'grant', 'promote', 'provision', 'seed', 'truncate', 'apply',
+  'submit', 'commit', 'rollback', 'revert', 'clone', 'launch', 'install',
+  'register', 'subscribe',
+])
+
 export const SCAFFOLDING = new Set([
   'scaffold', 'init', 'bootstrap', 'start', 'run', 'execute', 'stop', 'kill',
   'add', 'set',
@@ -74,7 +85,7 @@ function firstTokenIsRead(name: string): boolean {
 
 export function isWrite(name: string): boolean {
   if (firstTokenIsRead(name)) return false
-  return tokens(name).some((t) => WRITES.has(t))
+  return tokens(name).some((t) => WRITES.has(t) || SUSPECT_WRITES.has(t))
 }
 
 export function isHeavyWrite(name: string): boolean {
@@ -150,7 +161,7 @@ export function isReadOnlyCatalog(tools: Array<{ name: string }>): boolean {
   return tools.every((t) => {
     if (firstTokenIsRead(t.name)) return true
     const toks = tokens(t.name)
-    if (toks.some((x) => WRITES.has(x))) return false
+    if (toks.some((x) => WRITES.has(x) || SUSPECT_WRITES.has(x))) return false
     return true
   })
 }
