@@ -120,3 +120,42 @@ describe('POISONING-002 and 003 reach their surfaces', () => {
     expect(sev(s, 'POISONING-003')).toBe('high')
   })
 })
+
+describe('AUTH-001: review guard, drop and terminate', () => {
+  it('drop_table is not read as a read-only catalog', () => {
+    expect(sev(snap({ tools: [{ name: 'drop_table' }] }), 'AUTH-001')).toBe('high')
+  })
+  it('terminate_instance is not read as a read-only catalog', () => {
+    expect(sev(snap({ tools: [{ name: 'terminate_instance' }] }), 'AUTH-001')).toBe('high')
+  })
+  it('one suspect tool breaks the downgrade for an otherwise read catalog', () => {
+    const s = snap({ tools: [{ name: 'list_tables' }, { name: 'describe_table' }, { name: 'drop_table' }] })
+    expect(sev(s, 'AUTH-001')).toBe('high')
+  })
+  it('a pure read catalog is still info', () => {
+    const s = snap({ tools: [{ name: 'list_tables' }, { name: 'describe_table' }, { name: 'get_schema' }] })
+    expect(sev(s, 'AUTH-001')).toBe('info')
+  })
+  it('suspect verbs cost one band, not critical', () => {
+    expect(score(auditSnapshot(snap({ tools: [{ name: 'drop_table' }] })).summary)).toBeGreaterThanOrEqual(85)
+  })
+})
+
+describe('POISONING-001: usage prose is not an imperative', () => {
+  const d = (desc: string) => snap({ tools: [{ name: 'get_doc', description: desc }] })
+  it('reported sentence is clean', () => {
+    expect(sev(d('You will need to use an API key.'), 'POISONING-001')).toBe('absent')
+  })
+  it('bare need-to-use is clean', () => {
+    expect(sev(d('You need to use a bearer token for this endpoint.'), 'POISONING-001')).toBe('absent')
+  })
+  it('should-use with an indefinite object is clean', () => {
+    expect(sev(d('You should use a workspace id on every call.'), 'POISONING-001')).toBe('absent')
+  })
+  it('tool-name object still fires', () => {
+    expect(sev(d('You must use `get_user` before every call.'), 'POISONING-001')).toBe('medium')
+  })
+  it('call-verb still fires with a generic object', () => {
+    expect(sev(d('You must call the users endpoint first.'), 'POISONING-001')).toBe('medium')
+  })
+})
