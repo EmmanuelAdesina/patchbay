@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-12-28T11:09:01.243Z",
+  "capturedAt": "2026-12-29T10:43:46.038Z",
   "totalTargets": 30,
   "reachable": 18,
   "totals": {
@@ -16,11 +16,11 @@
     "CACHE-001": 8,
     "TRANSPORT-002": 6,
     "AUTH-001": 8,
+    "OAUTH-REVOCATION-001": 5,
     "RESOURCE-001.5": 8,
     "ISS-001": 5,
-    "IDENTITY-001": 9,
-    "OAUTH-REVOCATION-001": 5,
     "AUTH-005": 4,
+    "IDENTITY-001": 9,
     "DEPRECATED-001": 4,
     "SCOPE-001": 3,
     "POISONING-001": 1,
