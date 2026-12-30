@@ -22,6 +22,35 @@ export type AnonymousCallEvidence = 'succeeded' | 'refused' | 'inconclusive' | '
 
 const AUTH_ERROR_RE = /\b(unauthori[sz]ed|unauthenticated|not authenticated|authentication (?:is )?required|auth(?:orization)? required|missing (?:bearer |access |api )?(?:token|key|credentials)|invalid (?:bearer |access )?token|sign[- ]?in required|login required|please (?:sign|log) in|forbidden|access denied)\b/i
 
+/** True when a server's error text says the caller is not authenticated. */
+export function isAuthErrorText(text: string): boolean {
+  return AUTH_ERROR_RE.test(text)
+}
+
+/** A call refused for missing authentication, at the HTTP or JSON-RPC layer. */
+function refusedForAuth(reason: string): boolean {
+  if (/^HTTP 40[13]\b/.test(reason)) return true
+  const rpc = /^JSON-RPC error(?: (-?\d+))?: (.*)$/s.exec(reason)
+  if (!rpc) return false
+  return rpc[1] === '401' || rpc[1] === '403' || AUTH_ERROR_RE.test(rpc[2] ?? '')
+}
+
+/**
+ * Names what the call probe covered. Only a few tools are ever called
+ * (read-only annotated, no required input), so a refusal on those is not
+ * a statement about the rest. Findings must say which tools were tested.
+ */
+export function calledToolsNote(r: Pick<RemoteProbe, 'tools'>): { called: string[]; notCalled: number; text: string } {
+  const called = r.tools.filter((t) => t.callProbe?.attempted).map((t) => t.name)
+  const notCalled = r.tools.length - called.length
+  const text = called.length === 0
+    ? 'No tool was called.'
+    : `Called without credentials: ${called.join(', ')}.` + (notCalled > 0
+      ? ` The other ${notCalled} tool(s) were not called, so this scan does not show whether they ask for credentials.`
+      : ' That is every tool the server lists.')
+  return { called, notCalled, text }
+}
+
 export function anonymousCallEvidence(r: Pick<RemoteProbe, 'tools' | 'userAuthHeaderUsed'>): AnonymousCallEvidence {
   // A probe made with the user's own credentials is not anonymous.
   if (r.userAuthHeaderUsed) return 'not-tested'
@@ -31,7 +60,7 @@ export function anonymousCallEvidence(r: Pick<RemoteProbe, 'tools' | 'userAuthHe
   for (const t of attempted) {
     const p = t.callProbe!
     if (p.outcome === 'ok') return 'succeeded'
-    if (p.outcome === 'error' && /^HTTP 40[13]\b/.test(p.reason ?? '')) { refused++; continue }
+    if (p.outcome === 'error' && refusedForAuth(p.reason ?? '')) { refused++; continue }
     if (p.outcome === 'tool-error') {
       const text = (p.content ?? []).map((c) => c.text ?? '').join(' ')
       if (AUTH_ERROR_RE.test(text)) refused++

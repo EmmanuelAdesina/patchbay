@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { auditTarget, scoreReport, letterGrade } from '@patchbay-nebius/audit-core'
+import { auditTarget, scoreReport, letterGrade, publicAddressGuard, reportCoverage } from '@patchbay-nebius/audit-core'
 import { kv } from '@vercel/kv'
 import { saveReport, shortId, type StoredReport } from '@/lib/report-store'
 import { saveLead } from '@/lib/lead-store'
@@ -102,9 +102,24 @@ export async function POST(request: Request): Promise<Response> {
     authHeader = { name, value }
   }
 
+  // This endpoint scans on behalf of anyone, from our own network. Refuse
+  // internal addresses for the typed URL here, and hand the same guard to
+  // the scanner so it also applies to every redirect hop and to the
+  // addresses the target's metadata names (token, registration, JWKS).
+  const guard = publicAddressGuard()
+  let refused: string | null
+  try {
+    refused = await guard(new URL(url))
+  } catch {
+    refused = 'that is not a valid URL'
+  }
+  if (refused) {
+    return NextResponse.json({ error: `this address cannot be scanned: ${refused}` }, { status: 400 })
+  }
+
   let report
   try {
-    report = await auditTarget(url, { timeoutMs: 8000, authHeader })
+    report = await auditTarget(url, { timeoutMs: 8000, authHeader, urlGuard: guard })
   } catch (e) {
     return NextResponse.json(
       { error: `scan failed: ${(e as Error).message}` },
@@ -173,6 +188,9 @@ export async function POST(request: Request): Promise<Response> {
     reachable: true,
     grade,
     score: num,
+    // What the scan did not see (for example a tool list closed without
+    // credentials). The grade covers only what was checked.
+    notChecked: reportCoverage(report).notChecked,
     findings: report.summary,
     topFindings,
     userAuthHeaderUsed: report.snapshot?.remote?.userAuthHeaderUsed === true,

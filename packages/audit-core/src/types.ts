@@ -6,6 +6,16 @@ export type TargetKind = 'remote-url' | 'stdio-command' | 'local-command' | 'dir
 export type Transport = 'streamable-http' | 'legacy-sse' | 'unknown'
 
 export interface RemoteProbe {
+  /**
+   * Set when tools/list was answered with a JSON-RPC error (on any HTTP
+   * status). The list was refused, not empty: `toolsListOk` stays false.
+   */
+  toolsListError?: string
+  /**
+   * Set when the tool list is paginated and could not be read to the end.
+   * `tools` then holds only the pages that were read.
+   */
+  toolsListIncomplete?: { pagesRead: number; reason: string }
   url: string
   reachable: boolean
   usesTls: boolean
@@ -674,6 +684,10 @@ export interface TargetSnapshot {
  * description, inputSchema permission escalation) between runs.
  */
 export interface StdioProbe {
+  /** tools/list was answered with a JSON-RPC error: refused, not empty. */
+  toolsListError?: string
+  /** The paginated tool list could not be read to the end. */
+  toolsListIncomplete?: { pagesRead: number; reason: string }
   /** Raw command string the user passed in (e.g. "npx -y @foo/mcp /tmp"). */
   command: string
   /** Parsed binary path and args. */

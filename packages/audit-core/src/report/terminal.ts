@@ -1,4 +1,5 @@
 import type { AuditReport, Finding, FindingVerification, Severity } from '../types'
+import { oneLine, reportCoverage, sanitizeForTerminal } from './coverage'
 
 const CSI = '\x1b['
 const RESET = `${CSI}0m`
@@ -33,27 +34,33 @@ export function renderTerminal(report: AuditReport, opts: TerminalReportOptions 
   const color = opts.color ?? true
   const paint = (sev: Severity, s: string) => (color ? `${COLOR[sev]}${s}${RESET}` : s)
   const lines: string[] = []
+  const coverage = reportCoverage(report)
+  // Findings quote text the scanned server sent (tool names, descriptions,
+  // error bodies). None of it may reach the terminal with control
+  // characters in it.
+  const clean = sanitizeForTerminal
 
   lines.push('')
-  lines.push(`patchbay audit  ·  ${report.target}`)
+  lines.push(`patchbay audit  ·  ${oneLine(report.target)}`)
   lines.push('')
 
   if (report.findings.length === 0) {
-    lines.push('  0 findings.')
+    lines.push(coverage.evaluated ? '  0 findings.' : '  Not checked.')
   } else {
     for (const f of report.findings) {
       const badge = VERIFICATION_BADGE[f.verification]
-      const head = `  ${MARK[f.severity]} ${f.id.padEnd(10)} ${f.severity.padEnd(9)} ${badge} ${f.title}`
+      const head = `  ${MARK[f.severity]} ${f.id.padEnd(10)} ${f.severity.padEnd(9)} ${badge} ${oneLine(f.title)}`
       lines.push(paint(f.severity, head))
-      for (const l of wrap(f.evidence, 72)) lines.push(`      ${l}`)
+      for (const l of wrap(clean(f.evidence), 72)) lines.push(`      ${l}`)
       if (f.affectedComponents.length > 0) {
-        lines.push(color ? `${DIM}      affected: ${f.affectedComponents.join(', ')}${RESET}` : `      affected: ${f.affectedComponents.join(', ')}`)
+        const affected = f.affectedComponents.map((c) => oneLine(c)).join(', ')
+        lines.push(color ? `${DIM}      affected: ${affected}${RESET}` : `      affected: ${affected}`)
       }
-      for (const l of wrap(`reproduction: ${f.reproductionSteps}`, 72)) {
+      for (const l of wrap(`reproduction: ${clean(f.reproductionSteps)}`, 72)) {
         lines.push(color ? `${DIM}      ${l}${RESET}` : `      ${l}`)
       }
-      for (const l of wrap(`remediation: ${f.remediation}`, 72)) lines.push(`      ${l}`)
-      lines.push(`      → ${f.docsUrl}`)
+      for (const l of wrap(`remediation: ${clean(f.remediation)}`, 72)) lines.push(`      ${l}`)
+      lines.push(`      → ${oneLine(f.docsUrl)}`)
       lines.push('')
     }
   }
@@ -63,19 +70,29 @@ export function renderTerminal(report: AuditReport, opts: TerminalReportOptions 
     const n = report.summary[s]
     if (n > 0) parts.push(`${n} ${s}`)
   }
-  const summary = parts.length === 0 ? 'all clean' : parts.join(' · ')
+  // "all clean" is a claim about everything. It is printed only when the
+  // scan saw the server's tools; otherwise the summary says what it covers.
+  const partial = coverage.notChecked.length > 0
+  const summary = !coverage.evaluated
+    ? 'no result'
+    : parts.length === 0
+      ? (partial ? 'no findings in what was checked' : 'all clean')
+      : parts.join(' · ')
   const n = report.findings.length
   const findingWord = n === 1 ? 'finding' : 'findings'
   lines.push(`  ${summary}  (${n} ${findingWord}, ${(report.durationMs / 1000).toFixed(1)}s)`)
+  for (const item of coverage.notChecked) {
+    for (const [i, l] of wrap(`not checked: ${item}`, 72).entries()) lines.push(i === 0 ? `  ${l}` : `    ${l}`)
+  }
   lines.push('')
 
-  if (opts.showCta !== false) {
+  if (opts.showCta !== false && coverage.evaluated) {
     const url = opts.ctaUrl ?? 'https://patchbay-mcp.dev/audit'
     if (report.findings.length > 0) {
       lines.push('  Want patchbay to generate the fix?')
       lines.push(`  → npx patchbay fix --with-auth   (coming)`)
       lines.push(`  → ${url}`)
-    } else {
+    } else if (!partial) {
       lines.push('  Want it to stay that way?')
       lines.push(`  → ${url}`)
     }
