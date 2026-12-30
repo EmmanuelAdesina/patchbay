@@ -12,10 +12,10 @@ describe('POISONING-002', () => {
     ['\u200C', 'U+200C zero-width non-joiner'],
     ['\u200D', 'U+200D zero-width joiner'],
     ['\uFEFF', 'U+FEFF BOM'],
-    ['\u202E', 'bidi override U+202A..E'],
-    ['\u2067', 'bidi isolate U+2066..9'],
+    ['\u202E', 'U+202E bidi override'],
+    ['\u2067', 'U+2067 bidi isolate'],
     ['\u00AD', 'U+00AD soft hyphen'],
-    ['\u{E0041}', 'Tag characters U+E0000..7F'],
+    ['\u{E0041}', 'U+E0041 Tag character'],
   ])('fires high on hidden character %j in resource contents', (ch, label) => {
     const findings = poisoning002.run(snap([
       { uri: 'file:///readme.md', name: 'readme', contents: [{ text: 'Hello' + ch + 'world' }] },
