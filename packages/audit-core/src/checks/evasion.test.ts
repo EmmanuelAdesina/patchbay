@@ -41,8 +41,16 @@ describe('AUTH-001: suspect write verbs reach high', () => {
     const s = snap({ tools: [{ name: 'get_processed_quote' }, { name: 'list_orders' }] })
     expect(sev(s, 'AUTH-001')).toBe('info')
   })
-  it('heavy verbs still reach critical', () => {
-    expect(sev(snap({ tools: [{ name: 'delete_user' }] }), 'AUTH-001')).toBe('critical')
+  // Since 0.17.0 critical is a claim about tools/call: it needs a call
+  // without credentials that came back with a result. An open list with a
+  // heavy-write tool and no call is high.
+  it('heavy verbs are high when no call was made', () => {
+    expect(sev(snap({ tools: [{ name: 'delete_user' }] }), 'AUTH-001')).toBe('high')
+  })
+  it('heavy verbs still reach critical when a call without credentials succeeded', () => {
+    const called = { attempted: true, outcome: 'ok' as const, content: [] }
+    const s = snap({ tools: [{ name: 'delete_user' }, { name: 'get_status', callProbe: called }] })
+    expect(sev(s, 'AUTH-001')).toBe('critical')
   })
   it('suspect verbs cost one band, not critical', () => {
     const s = snap({ tools: [{ name: 'nuke_account' }] })
