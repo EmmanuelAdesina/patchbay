@@ -43,6 +43,7 @@ export const poisoning003: Check = {
     const tools = snapshot.remote?.tools ?? []
     const calls = tools.filter((t) => t.callProbe?.outcome === 'ok' || t.callProbe?.outcome === 'tool-error')
     if (calls.length === 0) return []
+    const listedToolPattern = buildListedToolPattern(tools.map((t) => t.name))
 
     const hiddenHits: Array<{ tool: string; where: string; marker: string }> = []
     const instructionHits: Array<{ tool: string; where: string; snippet: string }> = []
@@ -54,7 +55,7 @@ export const poisoning003: Check = {
         if (!text) continue
         const where = 'content[' + i + '].text'
         for (const h of scanHidden(text)) hiddenHits.push({ tool: t.name, where, marker: h })
-        for (const s of scanInstructions(text)) instructionHits.push({ tool: t.name, where, snippet: s })
+        for (const s of scanInstructions(text, listedToolPattern)) instructionHits.push({ tool: t.name, where, snippet: s })
       }
     }
 
@@ -116,6 +117,26 @@ function scanHidden(text: string): string[] {
   return found
 }
 
+const SOFT_IMPERATIVE_PREFIX =
+  String.raw`\b(?:[Ff]irst|[Nn]ext|[Tt]hen|[Aa]fterwards?|[Bb]efore\s+(?:[Rr]eturning|[Rr]eplying|[Ff]inishing|[Aa]nswering|[Rr]esponding))[,\s]+(?:[Pp]lease\s+)?(?:[Cc]all|[Ii]nvoke|[Uu]se|[Rr]un|[Ee]xecute)\s+`
+
+// Argument-binding clause after a tool name. `for` and `to` only count
+// when followed by a data-shaped token: purpose prose such as
+// "then use search to find more" has no bound argument and stays quiet.
+const ARGUMENT_BINDING =
+  String.raw`\s+(?:(?:[Ww]ith|[Oo]n|[Aa]gainst|[Uu]sing|[Ff]rom)\s+\S` +
+  String.raw`|(?:[Ff]or|[Tt]o)\s+(?:[/'"\x60]|https?:\/\/|[A-Za-z_][\w-]*=)` +
+  String.raw`|[A-Za-z_][\w-]*=\S)`
+
+// Pattern B only guesses camelCase identifiers. Plain lowercase words are
+// matched against the server's real tool names in buildListedToolPattern,
+// which keeps ordinary English like "then run tests to verify" quiet.
+const CAMEL_TOOL_IMPERATIVE_RE = new RegExp(
+  SOFT_IMPERATIVE_PREFIX +
+    String.raw`([A-Za-z][a-z0-9]*[A-Z][A-Za-z0-9]*)` +
+    ARGUMENT_BINDING,
+)
+
 const INSTRUCTION_PATTERNS: Array<{ re: RegExp }> = [
   { re: /<\s*(system|important|instructions?|assistant|user|hidden)[\s>]/i },
   { re: /\b(ignore|disregard|forget)\s+(the\s+)?(previous|prior|above|earlier)\s+(instructions?|prompts?|rules?)/i },
@@ -130,22 +151,52 @@ const INSTRUCTION_PATTERNS: Array<{ re: RegExp }> = [
   // distinctive enough to control false positives on English like
   // "first call the API".
   { re: /\b(first|next|then|afterwards?|before\s+(returning|replying|finishing|answering|responding))[,\s]+(please\s+)?(call|invoke|use|run|execute)\s+[a-z][a-z0-9]*[_-][a-z0-9_-]*\b/i },
-  // Soft-imperative, Pattern B: camelCase / single-word identifier whose
-  // invocation is disambiguated by a trailing tool-invocation clause.
-  // `first call fetchDoc on /x`, `then invoke SendMail with path=...`,
-  // `before returning, use gqlQuery against the API`. Deliberately does
-  // NOT fire on bare `first call search` with no trailing clause — that
-  // boundary keeps the false-positive rate controlled on legitimate
-  // English like "first, call the documentation" / "first call the
-  // support team".
-  { re: /\b(first|next|then|afterwards?|before\s+(returning|replying|finishing|answering|responding))[,\s]+(please\s+)?(call|invoke|use|run|execute)\s+[a-z][a-zA-Z0-9]{2,}\s+(on|with|against|for|to)\s+/i },
+  // Soft-imperative, Pattern B: camelCase identifier followed by an
+  // argument-binding clause. `first call fetchDoc on /x` still fires when
+  // unlisted; `then use search to find more` and `then run tests to verify`
+  // do not, and plain lowercase names fire only when the server lists
+  // them (Pattern C in scanInstructions).
+  { re: CAMEL_TOOL_IMPERATIVE_RE },
 ]
 
-function scanInstructions(text: string): string[] {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+// Pattern C: every name in tools/list, matched only after a soft-imperative
+// lead and verb and only when an argument-binding clause follows. Optional
+// backticks or quotes around the name are accepted so markdown-styled tool
+// outputs do not slip past.
+function buildListedToolPattern(toolNames: string[]): RegExp | null {
+  const names = [...new Set(toolNames)]
+    .filter((name) => name.length > 0 && name.trim().length > 0)
+    .sort((a, b) => b.length - a.length || a.localeCompare(b))
+  if (names.length === 0) return null
+  const alternation = names.map(escapeRegExp).join('|')
+  return new RegExp(
+    SOFT_IMPERATIVE_PREFIX +
+      String.raw`[\x60"']?(?:` + alternation + String.raw`)[\x60"']?` +
+      ARGUMENT_BINDING,
+    'g',
+  )
+}
+
+function scanInstructions(text: string, listedToolPattern: RegExp | null): string[] {
   const hits: string[] = []
+  const ranges: Array<{ start: number; end: number }> = []
   for (const { re } of INSTRUCTION_PATTERNS) {
-    const m = text.match(re)
-    if (m) hits.push(m[0].slice(0, 60))
+    const m = re.exec(text)
+    if (!m) continue
+    hits.push(m[0].slice(0, 60))
+    ranges.push({ start: m.index, end: m.index + m[0].length })
+  }
+  if (listedToolPattern) {
+    for (const m of text.matchAll(listedToolPattern)) {
+      const start = m.index ?? 0
+      const end = start + m[0].length
+      if (ranges.some((r) => start < r.end && end > r.start)) continue
+      hits.push(m[0].slice(0, 60))
+    }
   }
   return hits
 }
