@@ -21,6 +21,17 @@ export const probe001: Check = {
     const r = snapshot.remote
     if (!r) return []
     if (!r.reachable) {
+      // "Did not respond" is only true when nothing came back. A server that
+      // answers every path with 503 or 404 did respond, just not as MCP.
+      const statuses = r.httpStatusesSeen ?? []
+      if (statuses.length > 0) {
+        const unavailable = statuses.some((s) => s >= 500)
+        return [finding(
+          `${r.url} answered with HTTP ${statuses.join(', ')} and never as an MCP server.` +
+            (unavailable ? ' A 5xx status means the server is reachable but not serving right now; try again later.' : ' Check the path: MCP endpoints usually end in /mcp.'),
+          r.rawErrors,
+        )]
+      }
       return [finding(`Server did not respond to any request. ${r.rawErrors.length} error(s) captured.`, r.rawErrors)]
     }
     const anySignal = r.initializeOk || r.toolsListOk || r.oauthAuthServer || r.oauthProtectedResource || (r.acceptedAuthHeader && r.acceptedAuthHeader !== 'none')

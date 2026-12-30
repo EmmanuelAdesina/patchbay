@@ -30,7 +30,7 @@
 import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { hasWriteTools } from '../packages/audit-core/src/checks/tool-shapes.ts'
+import { allToolsReadOnlyAnnotated, declaredWriteTools, hasHeavyWriteTools, hasWriteTools, isAmbiguousWriteOnly } from '../packages/audit-core/src/checks/tool-shapes.ts'
 import { letterGrade, score as scoreFromCounts, scoredCounts } from '../packages/audit-core/src/lib/score.ts'
 
 type Grade = 'A+' | 'A' | 'B' | 'C' | 'D' | 'F'
@@ -53,7 +53,7 @@ interface RawResult {
     authRequired?: boolean
     toolCount?: number
     transport?: string
-    tools?: Array<{ name: string }>
+    tools?: Array<{ name: string; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }>
   }
 }
 
@@ -127,9 +127,17 @@ let authGapCritical = 0
 let authGapHigh = 0
 let authGapMedium = 0
 let authGapInfo = 0
+// Servers whose open tool list holds a heavy-write tool (delete_, send_,
+// pay_, ...) and that advertise no authentication. Since 0.17.0 AUTH-001 is
+// critical only when a call without credentials was seen to succeed, and
+// the sweep calls no tools, so counting critical alone gave a headline of
+// 0. The headline counts what the sweep does observe: AUTH-001 at high or
+// critical on a server with a heavy-write tool.
+let heavyWriteOpen = 0
 for (const r of reachable) {
   for (const f of r.findings) {
     if (f.id !== 'AUTH-001') continue
+    if ((f.severity === 'critical' || f.severity === 'high') && hasHeavyWriteTools(r.remote?.tools ?? [])) heavyWriteOpen++
     if (f.severity === 'critical') authGapCritical++
     else if (f.severity === 'high') authGapHigh++
     else if (f.severity === 'medium') authGapMedium++
@@ -152,8 +160,11 @@ const stats = {
   // with no OAuth required. Every one of these graded C or below on the
   // live sweep; this is the finding a security lead can act on.
   authGap: {
-    heavyWriteNoAuth: authGapCritical,
-    ambiguousWriteNoAuth: authGapHigh,
+    heavyWriteNoAuth: heavyWriteOpen,
+    // Of those, servers where a tool call without credentials was observed
+    // to return a result. The sweep calls no tools, so this is 0 there.
+    callSucceededNoAuth: authGapCritical,
+    ambiguousWriteNoAuth: authGapCritical + authGapHigh - heavyWriteOpen,
     // OAuth is advertised and the tool list is public, but the sweep made
     // no anonymous tool call, so enforcement was not tested either way.
     // Not part of the auth-gap total.
@@ -161,7 +172,7 @@ const stats = {
     publicReadOnlyInfo: authGapInfo,
     total: authGap,
   },
-  note: 'Only remote.reachable=true results count as graded. Non-reachable targets that happened to receive a vacuous A+ (no findings produced because the probe never completed) are excluded — grading-bug tracked separately. authGap.heavyWriteNoAuth is the headline AUTH-001-critical count; enforcementNotVerified is AUTH-001-medium (OAuth advertised, tool list public, no anonymous tool call made, so enforcement is untested and the server is not counted as an auth gap); publicReadOnlyInfo is AUTH-001 fires that the check deliberately downgraded (ai-catalog.json / RFC 9728 PRM no-OAuth / readOnly tool annotations / auto-detected read-only catalog / platform-IAM host).',
+  note: 'Only remote.reachable=true results count as graded. Non-reachable targets that happened to receive a vacuous A+ (no findings produced because the probe never completed) are excluded — grading-bug tracked separately. authGap.heavyWriteNoAuth is the headline: servers whose open tool list holds a heavy-write tool and that advertise no authentication (AUTH-001 high or critical; tool calls are not made by the sweep, so whether a call goes through is not tested); callSucceededNoAuth counts the ones where a call without credentials was seen to succeed; enforcementNotVerified is AUTH-001-medium (OAuth advertised, tool list public, no anonymous tool call made, so enforcement is untested and the server is not counted as an auth gap); publicReadOnlyInfo is AUTH-001 fires that the check deliberately downgraded (ai-catalog.json / RFC 9728 PRM no-OAuth / readOnly tool annotations / auto-detected read-only catalog / platform-IAM host).',
 }
 mkdirSync(dirname(statsOut), { recursive: true })
 writeFileSync(statsOut, JSON.stringify(stats, null, 2) + '\n', 'utf8')
@@ -236,9 +247,15 @@ function toEntry(r: RawResult): LeaderboardEntry {
   const tools = r.remote?.tools ?? []
   const kind: LeaderboardEntry['kind'] = r.remote?.authRequired
     ? 'auth-required'
-    : hasWriteTools(tools)
-      ? 'open-write'
-      : 'open-read'
+    // Same order of evidence as AUTH-001: the operator's annotations first,
+    // then tool names, and a name that is write-shaped only through an
+    // ambiguous word (migrate_..._guide, sync_status) does not make a server
+    // "open-write".
+    : allToolsReadOnlyAnnotated(tools)
+      ? 'open-read'
+      : declaredWriteTools(tools).length > 0 || tools.some((t) => hasWriteTools([t]) && !isAmbiguousWriteOnly(t.name))
+        ? 'open-write'
+        : 'open-read'
   const category = r.remote?.authRequired ? 'oauth-protected' : (sum.critical + sum.high > 0 ? 'public-by-design' : 'public-by-design')
   return {
     slug: slugForUrl(r.url),

@@ -1,5 +1,5 @@
 import type { Check, CheckOutput } from '../types'
-import { allToolsReadOnlyAnnotated, hasHeavyWriteTools, hasWriteTools, isReadOnlyCatalog } from './tool-shapes'
+import { allToolsReadOnlyAnnotated, declaredWriteTools, hasHeavyWriteTools, hasWriteTools, isAmbiguousWriteOnly, isReadOnlyCatalog } from './tool-shapes'
 import { prmDeclaresNoOAuth } from './prm-posture'
 import { advertisesOAuth, anonymousCallEvidence, calledToolsNote } from '../lib/anonymous-calls'
 
@@ -92,7 +92,11 @@ export const auth001: Check = {
     // preferred. If this misses (e.g. the server does mutate state via a
     // read-shaped tool name like `get_processed_quote`), the operator is
     // invited to tell us so we can tune the heuristic.
-    if (callEvidence !== 'refused' && isReadOnlyCatalog(r.tools)) {
+    // The operator's own annotations outrank name shape: a tool marked
+    // readOnlyHint: false on a server that marks its reads as read-only is a
+    // write, even when its name carries no write verb.
+    const declaredWrites = declaredWriteTools(r.tools)
+    if (callEvidence !== 'refused' && declaredWrites.length === 0 && isReadOnlyCatalog(r.tools)) {
       return [
         {
           id: 'AUTH-001',
@@ -155,7 +159,7 @@ export const auth001: Check = {
       ]
     }
 
-    const writes = hasWriteTools(r.tools)
+    const writes = hasWriteTools(r.tools) || declaredWrites.length > 0
     if (!writes) {
       return [
         {
@@ -178,7 +182,8 @@ export const auth001: Check = {
     // third-party state or stays client-local. High rather than critical,
     // with the tool list surfaced so the reader can judge.
     const heavy = hasHeavyWriteTools(r.tools)
-    const writeTools = r.tools.filter((t) => hasWriteTools([t])).map((t) => t.name).slice(0, 5)
+    const writeTools = [...new Set([...r.tools.filter((t) => hasWriteTools([t])).map((t) => t.name), ...declaredWrites])].slice(0, 5)
+    const nameShaped = hasWriteTools(r.tools)
 
     // The server publishes OAuth metadata and the scan did not see a tool
     // call succeed without credentials. A public catalog with token-gated
@@ -213,6 +218,24 @@ export const auth001: Check = {
     const ifAlreadyGated = callSucceeded
       ? ''
       : 'If tools/call already rejects requests without a key or token, ask for the same credential on initialize and tools/list, or declare the open catalog in /.well-known/oauth-protected-resource; either one settles this finding. Otherwise: '
+    // Weakest case: every write-shaped name rests on a word that is as often
+    // a noun as a verb (sync, schedule, import, ...), the operator declared
+    // nothing, and no call was observed. That is a question for the
+    // operator, not a high finding.
+    const nameWrites = r.tools.filter((t) => hasWriteTools([t]))
+    if (!heavy && !callSucceeded && declaredWrites.length === 0 && nameWrites.length > 0 && nameWrites.every((t) => isAmbiguousWriteOnly(t.name))) {
+      return [
+        {
+          id: 'AUTH-001',
+          severity: 'medium',
+          confidence: 'low',
+          title: 'Tool list is open and a tool name may describe a change (ambiguous name, calls not tested)',
+          evidence: `tools/list returned ${r.tools.length} tool(s) without credentials at ${r.url}. Tool name(s) that can be read as a change or as a noun: ${writeTools.join(', ')}${nameWrites.length > 5 ? ', …' : ''}. Words such as sync, schedule, import or merge appear in read tools as well, so the name alone does not show that the tool changes anything.${verified}`,
+          fix: `If these tools only read, mark every tool with the annotation readOnlyHint: true; the finding then becomes informational. ${ifAlreadyGated}${callSucceeded ? 'If' : 'if'} they do change state, require OAuth 2.1 bearer tokens.`,
+          docsUrl: 'https://patchbay-mcp.dev/audit/docs/auth-001',
+        },
+      ]
+    }
     if (!heavy) {
       return [
         {
@@ -222,7 +245,7 @@ export const auth001: Check = {
           title: callSucceeded
             ? 'No authentication required (scaffolding/ambiguous-mutation tools)'
             : 'Tool list is open and no authentication is advertised (scaffolding/ambiguous-mutation tools, calls not tested)',
-          evidence: `tools/list returned ${r.tools.length} tool(s) without credentials at ${r.url}. Only scaffolding-shaped mutations detected (start_/run_/execute_/init_/…): ${writeTools.join(', ')}${r.tools.length > 5 ? ', …' : ''}. Scanner cannot prove these alter third-party state without issuing a destructive call.${verified}`,
+          evidence: `tools/list returned ${r.tools.length} tool(s) without credentials at ${r.url}. ${declaredWrites.length > 0 ? 'The server marks its read tools readOnlyHint: true and these as not read-only, or their names describe a change' : nameShaped ? 'Tool names that describe a change without naming a clearly heavy one (start_/run_/execute_/sync_/drop_/…)' : 'Write-shaped tools'}: ${writeTools.join(', ')}${r.tools.length > 5 ? ', …' : ''}. Scanner cannot prove these alter third-party state without issuing a destructive call.${verified}`,
           fix: `${ifAlreadyGated}${callSucceeded ? 'If' : 'if'} these tools genuinely mutate state (local disk, remote service, user data), require OAuth 2.1 bearer tokens. If they are read-only / client-local dev helpers, document the no-auth posture via /.well-known/ai-catalog.json.`,
           docsUrl: 'https://patchbay-mcp.dev/audit/docs/auth-001',
           autofixTemplate: 'oauth21',

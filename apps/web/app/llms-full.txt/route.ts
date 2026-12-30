@@ -41,7 +41,7 @@ npx -y @patchbay-nebius/agent audit https://your-server.example.com/mcp
 
 - ${n(gradeStats.cohortSize)} public MCP servers crawled from the official registry
 - ${n(gradeStats.graded)} graded (reachable)
-- ${n(gradeStats.authGap.heavyWriteNoAuth)} servers expose heavy-write tools without OAuth
+- ${n(gradeStats.authGap.heavyWriteNoAuth)} servers list heavy-write tools without credentials and advertise no authentication (tool calls are not tested by the crawl)
 - ${n(gradeStats.dOrF)} carry grade D or F
 
 ### How a scan runs

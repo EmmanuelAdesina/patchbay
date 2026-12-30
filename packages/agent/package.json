@@ -1,6 +1,6 @@
 {
   "name": "@patchbay-nebius/agent",
-  "version": "0.18.2",
+  "version": "0.18.3",
   "description": "patchbay CLI: audit MCP servers for OAuth 2.1 gaps and build tested TypeScript/Python connectors from one-line prompts.",
   "keywords": [
     "patchbay",

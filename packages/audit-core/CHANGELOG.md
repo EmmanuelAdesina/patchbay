@@ -1,5 +1,62 @@
 # @patchbay-nebius/audit-core
 
+## 0.17.4 (2026-12-30)
+
+### Fixed
+- **Finding texts named addresses that do not exist.** `affected` and the
+  reproduction steps joined the target with `/mcp` and `/.well-known/...`
+  as plain strings, so a scan of `https://host/mcp` printed
+  `https://host/mcp/mcp` and `https://host/mcp/.well-known/...`. The MCP
+  endpoint is now used as it is, and well-known documents are named at the
+  origin, where they are fetched.
+- **TRANSPORT-002 described the wrong test.** The finding is about a
+  spoofed `Origin` header, but its reproduction and remediation texts were
+  about the legacy SSE transport. They now describe the Origin probe.
+- **AUTH-005 recommended what it had just called deprecated.** The
+  remediation said to expose Dynamic Client Registration under a finding
+  that says DCR is deprecated. It now names Client ID Metadata Documents.
+- **Sub-findings had no reproduction steps.** `RESOURCE-001.5` and other
+  ids with a suffix printed "No reproduction steps registered". They now
+  use the entry of their check.
+- **HTTP 503 was reported as "did not respond".** PROBE-001 and the CLI
+  exit message now name the statuses the address answered with.
+- **`readOnlyHint: false` was ignored.** A tool marked not read-only on a
+  server that marks its other tools read-only is now treated as a write
+  by AUTH-001, whatever its name looks like.
+- **`requirements.lock` is read as a Python lockfile.**
+- **POISONING-003** fires again on an unlisted lowercase tool name when a
+  data-shaped argument follows (`then call fetch with url=...`), and on an
+  all-caps lead (`FIRST, CALL ...`). Both stopped matching in the change
+  that tied lowercase names to the server's own tool list.
+- The `patchbay audit` and `patchbay audit-oauth` subcommands no longer
+  print a deprecation notice that pointed to a package which is not on
+  npm.
+
+### Changed (severity)
+Three rules were stricter than their evidence. Each still reports what it
+saw; only the weight changed. Found by scanning servers whose grade moved
+most in the sweep of 2026-12-30.
+- **AUTH-001: a name that is write-shaped only through an ambiguous word
+  is medium, not high.** `sync`, `schedule`, `import`, `merge`, `commit`
+  and similar words are in read tools as often as in write tools
+  (`sync_status`, `import_guide`, `commit_history`). When such a word is
+  the only sign of a change, the operator declared nothing and no call was
+  observed, the finding is medium with low confidence and says how to
+  settle it (`readOnlyHint: true`). One clear write verb, or a tool the
+  operator marks as not read-only, keeps it high.
+- **HEADERS-001.11 (CORS `*` with credentials) is medium, not critical.**
+  Browsers refuse the combination, so nothing is exposed through it. It is
+  a configuration error. The text no longer calls it an auth bypass.
+- **ANNOTATIONS-001: `destructiveHint: false` on a send or pay tool is
+  medium, not high.** Sending or paying adds, it does not destroy, so the
+  annotation does not contradict the name when the tool is not marked
+  read-only. The finding now says what remains true: a client that skips
+  confirmation for non-destructive tools will run it unasked. Delete-type
+  verbs marked non-destructive, and write verbs marked read-only, stay
+  high.
+- The leaderboard label `open-write` follows the same order of evidence as
+  AUTH-001 (annotations, then clear names).
+
 ## 0.17.3 (2026-12-30)
 
 Fixes from an external review of 0.17.2. Two of them are security fixes in

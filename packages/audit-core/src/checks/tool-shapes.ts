@@ -51,6 +51,20 @@ export const SUSPECT_WRITES = new Set([
   'register', 'subscribe',
 ])
 
+// Words from SUSPECT_WRITES that are as often a noun or part of a read
+// tool's name as they are a verb: `sync_status`, `import_guide`,
+// `commit_history`, `merge_requests`, `schedule`, `trigger`. A name that is
+// write-shaped only through one of these is weak evidence, so AUTH-001
+// reports it as medium and says how the operator settles it (annotations).
+// Words that are hard to read as anything but a change (nuke, purge, wipe,
+// truncate, drop, terminate, overwrite, ...) are not in this set.
+export const AMBIGUOUS_WRITES = new Set([
+  'sync', 'schedule', 'import', 'merge', 'move', 'apply', 'submit',
+  'register', 'subscribe', 'trigger', 'dispatch', 'commit', 'clone',
+  'launch', 'install', 'seed', 'promote', 'assign', 'upload', 'migrate',
+  'rename', 'ingest', 'enqueue',
+])
+
 export const SCAFFOLDING = new Set([
   'scaffold', 'init', 'bootstrap', 'start', 'run', 'execute', 'stop', 'kill',
   'add', 'set',
@@ -109,6 +123,18 @@ export function isWrite(name: string): boolean {
   return tokens(name).some((t) => WRITES.has(t) || SUSPECT_WRITES.has(t))
 }
 
+/**
+ * True when the name counts as a write only because of a word from
+ * AMBIGUOUS_WRITES: no clear write verb, no scaffolding verb, no other
+ * suspect verb.
+ */
+export function isAmbiguousWriteOnly(name: string): boolean {
+  if (firstTokenIsRead(name)) return false
+  const ts = tokens(name)
+  const writeish = ts.filter((t) => WRITES.has(t) || SUSPECT_WRITES.has(t))
+  return writeish.length > 0 && writeish.every((t) => AMBIGUOUS_WRITES.has(t))
+}
+
 export function isHeavyWrite(name: string): boolean {
   if (firstTokenIsRead(name)) return false
   return tokens(name).some((t) => HEAVY_WRITES.has(t))
@@ -159,6 +185,24 @@ export function allToolsReadOnlyAnnotated(
     if (a.destructiveHint === true) return false
     return true
   })
+}
+
+/**
+ * Tools the operator has declared as writing. `readOnlyHint: false` alone
+ * says little, because some SDKs write the spec defaults on every tool. It
+ * becomes a statement once the same server marks other tools
+ * `readOnlyHint: true`: then the operator uses the hint to tell reads from
+ * writes, and a tool marked false is a write whatever its name looks like
+ * (`graph_link`, `annotate`, `checkout`). `destructiveHint: true` on a tool
+ * that is not marked read-only counts the same way.
+ */
+export function declaredWriteTools(
+  tools: Array<{ name: string; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }>,
+): string[] {
+  if (!tools.some((t) => t.annotations?.readOnlyHint === true)) return []
+  return tools
+    .filter((t) => t.annotations?.readOnlyHint === false || (t.annotations?.destructiveHint === true && t.annotations?.readOnlyHint !== true))
+    .map((t) => t.name)
 }
 
 /**

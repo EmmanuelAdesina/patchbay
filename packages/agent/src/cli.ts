@@ -328,9 +328,8 @@ async function audit(args: string[]) {
   // ships `patchbay-audit`. This subcommand stays functional while the
   // hackathon brand on patchbay-mcp.dev/ is frozen, but prints a one-line
   // deprecation notice so users migrate off.
-  process.stderr.write(
-    "patchbay audit: deprecated — install @patchbay-mcp/audit-cli for the dedicated binary (`npm i -g @patchbay-mcp/audit-cli && patchbay-audit <target>`). This subcommand will be removed in a future agent release.\n",
-  )
+  // No deprecation notice until that package is actually on npm: the
+  // notice told people to install something that returned 404.
   // Reviewer bug #2 (first review): `--auth secret <url>` audited the folder
   // ./secret and leaked the token into the output as a path. Reject the
   // space-form here too so an uninstalled user is not worse off.
@@ -532,9 +531,6 @@ async function audit(args: string[]) {
 }
 
 async function auditOauth(args: string[]) {
-  process.stderr.write(
-    "patchbay audit-oauth: deprecated — use `patchbay-audit oauth <url>` from @patchbay-mcp/audit-cli instead. This subcommand will be removed in a future agent release.\n",
-  )
   const positional = args.filter((a) => !a.startsWith('--'))
   const url = positional[0]
   if (!url || !/^https?:\/\//i.test(url)) {

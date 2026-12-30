@@ -7,6 +7,13 @@ export type Transport = 'streamable-http' | 'legacy-sse' | 'unknown'
 
 export interface RemoteProbe {
   /**
+   * HTTP statuses the address answered with while the probe looked for an
+   * MCP endpoint, in the order first seen. Lets a report say "answered
+   * HTTP 503" instead of "did not respond" for a server that is up but
+   * not serving.
+   */
+  httpStatusesSeen?: number[]
+  /**
    * Set when tools/list was answered with a JSON-RPC error (on any HTTP
    * status). The list was refused, not empty: `toolsListOk` stays false.
    */

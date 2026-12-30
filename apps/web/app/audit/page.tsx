@@ -224,9 +224,9 @@ export default function AuditPage() {
                 <dd className="mt-1 text-xs text-ink-soft">graded (reachable)</dd>
               </div>
               <div className="g-glass g-tint-o flex-none rounded-2xl p-4 lg:w-auto" style={{ width: 160 }}>
-                <dt className="sr-only">heavy-write tools, no OAuth</dt>
+                <dt className="sr-only">heavy-write tools, no auth advertised</dt>
                 <dd className="font-display text-4xl leading-none text-[#ffb38a] tabular-nums">{fmt(cohort?.heavyWriteNoAuth)}</dd>
-                <dd className="mt-1 text-xs text-ink-soft">heavy-write tools, no OAuth</dd>
+                <dd className="mt-1 text-xs text-ink-soft">heavy-write tools, no auth advertised</dd>
               </div>
               <div className="g-glass flex-none rounded-2xl p-4 lg:w-auto" style={{ width: 160 }}>
                 <dt className="sr-only">grade D or F</dt>

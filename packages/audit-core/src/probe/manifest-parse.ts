@@ -424,6 +424,28 @@ export function parsePoetryLock(text: string): Record<string, string> | null {
   return Object.keys(out).length > 0 ? out : null
 }
 
+/**
+ * Pinned requirements file used as a lockfile: `requirements.lock` as
+ * written by rye, `uv pip compile` or pip-tools. One `name==version` per
+ * line; comments, options (`-e`, `--hash`, `-r`) and markers are skipped.
+ * Names are stored as written and in normalised form (PEP 503).
+ */
+export function parsePinnedRequirements(text: string): Record<string, string> | null {
+  const out: Record<string, string> = {}
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/\s+#.*$/, '').replace(/\\$/, '').trim()
+    if (!line || line.startsWith('#') || line.startsWith('-')) continue
+    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*===?\s*([A-Za-z0-9][A-Za-z0-9.!+*_-]*)/.exec(line)
+    if (!m) continue
+    const name = m[1]!
+    const version = m[2]!
+    if (!(name in out)) out[name] = version
+    const normalised = name.toLowerCase().replace(/[-_.]+/g, '-')
+    if (!(normalised in out)) out[normalised] = version
+  }
+  return Object.keys(out).length > 0 ? out : null
+}
+
 /** Max lockfile size we are willing to read: 10 MiB. Fable SEC-PROBE-03. */
 const MAX_LOCKFILE_BYTES = 10 * 1024 * 1024
 
@@ -497,6 +519,7 @@ export function resolveLockfileFor(manifestKind: DependencyManifest['kind'], man
           { name: 'uv.lock', reader: parseUvLock },
           { name: 'poetry.lock', reader: parsePoetryLock },
           { name: 'pdm.lock', reader: parseUvLock }, // TOML format similar enough
+          { name: 'requirements.lock', reader: parsePinnedRequirements },
         ]
   let dir = dirname(manifestAbsPath)
   const rootAbs = root
