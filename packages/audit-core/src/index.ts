@@ -4,6 +4,7 @@ import { probeDirectory } from './probe/directory'
 import { probeRemote } from './probe/remote'
 import { probeStdio } from './probe/stdio'
 import type { AuditReport, Check, CheckOutput, Finding, Severity, TargetSnapshot } from './types'
+import type { UrlGuard } from './lib/safe-fetch'
 
 export type {
   AuditReport, AudienceProbeResult, Check, CheckOutput, Finding, FindingVerification, Severity, StdioProbe, TargetSnapshot,
@@ -12,7 +13,8 @@ export type {
 export { CHECK_METADATA, resolveCheckMetadata, type CheckMetadata } from './check-metadata'
 export { ALL_CHECKS } from './checks'
 export { probeRemote, probeDirectory, probeStdio, parseCommand } from './probe'
-export { renderTerminal, renderJson, renderSarif, renderMarkdown } from './report'
+export { renderTerminal, renderJson, renderSarif, renderMarkdown, describeCoverage, reportCoverage, sanitizeForTerminal, sanitizeForMarkdown, type Coverage } from './report'
+export { originBoundFetch, publicAddressGuard, sameScanOrigin, type UrlGuard } from './lib/safe-fetch'
 export {
   canonicalise, canonicaliseTools, hashManifest, diffManifest,
   serverIdFromUrl, serverIdFromStdio,
@@ -27,6 +29,14 @@ export {
 } from './lib/score'
 
 export interface AuditOptions {
+  /**
+   * Asked before every request a remote scan makes, redirects and
+   * metadata-named endpoints included. Pass `publicAddressGuard()` when
+   * scanning on behalf of other people. See RemoteProbeOptions.urlGuard.
+   */
+  urlGuard?: UrlGuard
+  /** Fetch used by the remote probe. Defaults to the global fetch. */
+  fetchImpl?: typeof fetch
   checks?: Check[]
   timeoutMs?: number
   /**
@@ -131,6 +141,8 @@ async function resolveTarget(target: string, opts: AuditOptions): Promise<Target
       probeHeadlessOauth: opts.probeHeadlessOauth,
       probeToolCalls: opts.probeToolCalls,
       metadataOnly: opts.metadataOnly,
+      urlGuard: opts.urlGuard,
+      fetchImpl: opts.fetchImpl,
     })
   }
   return probeDirectory(target)

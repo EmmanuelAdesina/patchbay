@@ -1,5 +1,74 @@
 # @patchbay-nebius/audit-core
 
+## 0.17.3 (2026-12-30)
+
+Fixes from an external review of 0.17.2. Two of them are security fixes in
+the scanner itself; update if you scan with `--auth-header` or print
+reports for servers you do not control.
+
+### Security
+- **A custom auth header could be sent to another host.** With
+  `--auth-header` (for example `x-api-key`), a server that answered with a
+  redirect to another origin received the header on the redirected
+  request. `fetch` drops only `Authorization` on a cross-origin redirect.
+  A bearer token passed with `--auth` was not affected. The same header
+  was also sent to a `registration_endpoint` on another origin when the
+  DCR loopback probe or the headless OAuth probe was on. Redirects are now
+  followed by hand, and the user's credentials are sent only to the origin
+  that was typed (an upgrade from http to https on the same host counts
+  as the same origin).
+- **Text from the scanned server was printed as it was.** A tool name with
+  terminal escape codes reached the terminal, and a tool name with line
+  breaks could add its own heading to the Markdown report. The terminal
+  and Markdown reports now strip control characters and escape Markdown
+  and HTML in every field that can quote the server. Exported as
+  `sanitizeForTerminal` and `sanitizeForMarkdown`.
+- **New `urlGuard` option and `publicAddressGuard()`.** A service that
+  scans on behalf of other people can refuse internal addresses for every
+  request of a scan: the typed URL, each redirect hop, and the token,
+  registration and JWKS endpoints the target's metadata names. The public
+  scan endpoint of patchbay-mcp.dev checked only that the URL starts with
+  `https://`; it now uses the guard.
+
+### Fixed
+- **A JSON-RPC error on HTTP 200 was counted as success.** A response with
+  `"error"` and no `"result"` is a refusal, whatever the status code. It
+  was read as a served request in four places: a refused `tools/call` made
+  AUTH-001 critical ("No authentication required") with
+  `--probe-tool-calls`; a refused `tools/list` was read as an empty public
+  catalog and graded A+; a wrong token rejected this way raised
+  AUDIENCE-001 and AUDIENCE-002 as critical; and the Origin probe read it
+  as permissive. All of them now look at the answer, not only the status.
+- **Only the first page of `tools/list` was read.** `nextCursor` is now
+  followed to the end over HTTP and stdio (at most 50 pages or 5,000
+  tools). A tool on page two was invisible to every check before. When
+  the list cannot be read to the end, the report says so.
+- **A refusal on one tool was reported for all tools.** The call probe
+  calls at most three read-only tools. AUTH-001 now names the tools that
+  were called, says how many were not, and lowers its confidence to
+  medium unless every listed tool was called.
+- **camelCase tool names were not understood.** `deleteUser` and
+  `sendPayment` were one unknown word each, so a server with only such
+  names read as a public read-only catalog. Names are now split on case
+  changes as well as separators.
+- **Seven heavy-write verbs were missing from the write list.**
+  `refund`, `revoke`, `approve`, `cancel`, `invite`, `archive` and
+  `restore` were known as heavy writes but not as writes, so
+  `refund_order` or `revoke_token` alone did not count as a write tool.
+  `withdraw` and `payout` are new.
+- **"Not observed" was reported as "all clean".** A server whose tool
+  list is closed without credentials, or a stdio command that did not
+  start, has no tools that were checked. The terminal and Markdown
+  reports now print what was not checked and why, and say "no findings in
+  what was checked" or "no result" instead of "all clean". Exported as
+  `describeCoverage` / `reportCoverage`.
+- **Tool annotations were dropped over stdio.** `readOnlyHint` and
+  `destructiveHint` were read over HTTP but not over stdio, so
+  ANNOTATIONS-001 fired for a server over one transport and not the other.
+- **A catch-all HTTP 200 answer was read as OAuth metadata.** A server
+  that answers every path with a JSON-RPC envelope or an error object no
+  longer counts as serving Protected Resource Metadata.
+
 ## 0.17.2 (2026-12-26)
 
 ### Fixed

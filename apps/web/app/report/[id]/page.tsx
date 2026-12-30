@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { letterGrade, scoreReport, gradeColor } from '@patchbay-nebius/audit-core'
+import { letterGrade, scoreReport, gradeColor, reportCoverage } from '@patchbay-nebius/audit-core'
 import { loadReport } from '@/lib/report-store'
 import { watchersForTarget } from '@/lib/lead-store'
 import { SubscribeBox } from '@/components/subscribe-box'
@@ -165,9 +165,25 @@ export default async function ReportPage(props: { params: Promise<{ id: string }
           </pre>
         </section>
 
+        {reportCoverage(report).notChecked.length > 0 && (
+          <section className="mt-10 rounded-lg border border-paper-line bg-paper-card p-6">
+            <p className="text-sm font-medium text-ink">Not checked on this scan</p>
+            <ul className="mt-2 list-disc pl-5 text-sm text-ink-soft">
+              {reportCoverage(report).notChecked.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+            <p className="mt-2 text-sm text-ink-soft">The grade covers only what the scan could see.</p>
+          </section>
+        )}
+
         {report.findings.length === 0 ? (
           <section className="mt-10 rounded-lg border border-paper-line bg-paper-card p-6 text-center">
-            <p className="text-ink">No findings. Every check passed on this scan.</p>
+            <p className="text-ink">
+              {reportCoverage(report).notChecked.length > 0
+                ? 'No findings in what was checked.'
+                : 'No findings. Every check passed on this scan.'}
+            </p>
           </section>
         ) : (
           SEV_ORDER.map((sev) =>

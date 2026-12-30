@@ -7,6 +7,12 @@ export const WRITES = new Set([
   'create', 'update', 'delete', 'send', 'pay', 'charge', 'transfer', 'execute',
   'run', 'post', 'put', 'patch', 'destroy', 'remove', 'insert', 'write',
   'add', 'set', 'kill', 'stop', 'deploy', 'publish',
+  // Every heavy-write verb is a write verb. These were listed only in
+  // HEAVY_WRITES, so `refund_order`, `revoke_token` and `approve_payout`
+  // were not seen as writes at all and the server read as a read-only
+  // catalog (external review, Dec 2026).
+  'cancel', 'refund', 'approve', 'revoke', 'invite', 'archive', 'restore',
+  'withdraw', 'payout',
 ])
 
 // Heavy-write verbs: a strict subset of WRITES that implies mutating the
@@ -18,7 +24,7 @@ export const HEAVY_WRITES = new Set([
   'create', 'update', 'delete', 'send', 'pay', 'charge', 'transfer',
   'post', 'put', 'patch', 'destroy', 'remove', 'insert', 'write',
   'deploy', 'publish', 'cancel', 'refund', 'approve', 'revoke',
-  'invite', 'archive', 'restore',
+  'invite', 'archive', 'restore', 'withdraw', 'payout',
 ])
 
 // Scaffolding verbs: tool names containing these — and ONLY these — describe
@@ -42,8 +48,21 @@ export const READS = new Set([
   'describe', 'show', 'inspect', 'view', 'explain',
 ])
 
+/**
+ * Splits a tool name into lower-case words. Understands snake_case,
+ * kebab-case, dotted names and camelCase / PascalCase: `deleteUser`,
+ * `DeleteUser` and `delete_user` all give ['delete', 'user'], and
+ * `getHTTPStatus` gives ['get', 'http', 'status']. Before 0.17.3 only
+ * separators were split, so a camelCase `sendPayment` was one unknown word
+ * and never matched a verb.
+ */
 export function tokens(name: string): string[] {
-  return name.toLowerCase().split(/[_\-\s./]+/).filter(Boolean)
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[_\-\s./:]+/)
+    .filter(Boolean)
 }
 
 // Verb-slot heuristic: if the FIRST token is a read verb, the name describes

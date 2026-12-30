@@ -20,6 +20,10 @@ const INIT_REQUEST = {
   params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: CLIENT_INFO },
 }
 
+/** Upper bounds for reading a paginated tools/list. */
+const MAX_TOOL_PAGES = 50
+const MAX_TOOLS = 5000
+
 const TOOLS_LIST_REQUEST = {
   jsonrpc: '2.0' as const,
   id: 2,
@@ -128,16 +132,46 @@ export async function probeStdio(command: string, opts: StdioProbeOptions = {}):
   try {
     writeLine(INIT_REQUEST)
     const initResponse = await waitForResponseWithId(() => responses, 1, timeoutMs, () => exited)
-    if (initResponse) probe.initializeOk = true
+    if (initResponse && initResponse.result !== undefined && initResponse.result !== null) probe.initializeOk = true
+    else if (initResponse) errors.push(`initialize refused: ${JSON.stringify(initResponse.error ?? 'no result').slice(0, 300)}`)
     else errors.push('initialize timed out or produced no response')
 
-    writeLine(TOOLS_LIST_REQUEST)
-    const toolsResponse = await waitForResponseWithId(() => responses, 2, timeoutMs, () => exited)
-    if (toolsResponse) {
+    // tools/list is paginated: follow nextCursor to the end (bounded), and
+    // read an answer with "error" and no "result" as a refusal, not as an
+    // empty list.
+    const seenCursors = new Set<string>()
+    let cursor: string | undefined
+    for (let page = 0; ; page++) {
+      const id = page === 0 ? 2 : 200 + page
+      writeLine(page === 0 ? TOOLS_LIST_REQUEST : { jsonrpc: '2.0', id, method: 'tools/list', params: { cursor } })
+      const toolsResponse = await waitForResponseWithId(() => responses, id, timeoutMs, () => exited)
+      if (!toolsResponse) {
+        if (page === 0) errors.push('tools/list timed out or produced no response')
+        else probe.toolsListIncomplete = { pagesRead: page, reason: 'no response for the next page' }
+        break
+      }
+      const result = toolsResponse.result as { nextCursor?: unknown } | undefined
+      if (result === undefined || result === null) {
+        const err = toolsResponse.error as { message?: unknown } | undefined
+        const message = typeof err?.message === 'string' ? err.message : JSON.stringify(err ?? 'no result')
+        if (page === 0) {
+          probe.toolsListError = message.slice(0, 300)
+          errors.push(`tools/list refused: ${message.slice(0, 300)}`)
+        } else {
+          probe.toolsListIncomplete = { pagesRead: page, reason: `JSON-RPC error on the next page: ${message.slice(0, 120)}` }
+        }
+        break
+      }
       probe.toolsListOk = true
-      probe.tools = extractTools(toolsResponse)
-    } else {
-      errors.push('tools/list timed out or produced no response')
+      probe.tools.push(...extractTools(toolsResponse))
+      cursor = typeof result.nextCursor === 'string' && result.nextCursor.length > 0 ? result.nextCursor : undefined
+      if (!cursor) break
+      if (seenCursors.has(cursor)) { probe.toolsListIncomplete = { pagesRead: page + 1, reason: 'the server repeated a cursor' }; break }
+      seenCursors.add(cursor)
+      if (page + 1 >= MAX_TOOL_PAGES || probe.tools.length >= MAX_TOOLS) {
+        probe.toolsListIncomplete = { pagesRead: page + 1, reason: `stopped after ${page + 1} pages and ${probe.tools.length} tools` }
+        break
+      }
     }
   } finally {
     try { child.stdin.end() } catch { /* already closed */ }
@@ -204,6 +238,10 @@ function extractTools(response: Record<string, unknown>): ToolDescriptor[] {
     name: String(t.name ?? ''),
     description: typeof t.description === 'string' ? t.description : undefined,
     inputSchema: (t.inputSchema as Record<string, unknown>) ?? undefined,
+    // Annotations were dropped here before 0.17.3, so ANNOTATIONS-001 and
+    // every check that reads readOnlyHint / destructiveHint saw nothing
+    // over stdio while the same server over HTTP was judged with them.
+    ...(t.annotations && typeof t.annotations === 'object' ? { annotations: t.annotations as ToolDescriptor['annotations'] } : {}),
   })).filter((t) => t.name)
 }
 

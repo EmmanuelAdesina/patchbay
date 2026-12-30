@@ -3,6 +3,8 @@ import { probeJwtAlgNone, probeJwtAlgConfusion } from './jwt-alg'
 import { detectCdnVendor, detectWafChallenge } from '../checks/waf-detect'
 import { diffManifest, serverIdFromUrl } from '../lib/manifest'
 import { fileManifestStore, makeEntry, type ManifestStore } from '../lib/manifest-store'
+import { originBoundFetch, type OriginBoundFetch, type UrlGuard } from '../lib/safe-fetch'
+import { isAuthErrorText } from '../lib/anonymous-calls'
 import type { HeadlessOauthResult, HeadlessProbeOutcome, RemoteProbe, TargetSnapshot, Transport } from '../types'
 
 export interface RemoteProbeOptions {
@@ -119,7 +121,19 @@ export interface RemoteProbeOptions {
    * probeHeadlessOauth, both of which are forced off in this mode.
    */
   metadataOnly?: boolean
+  /**
+   * Asked before every request the probe makes, including each redirect hop
+   * and the addresses the server's own metadata names (token, registration
+   * and JWKS endpoints). Return a reason to refuse the request. A service
+   * that scans for other people passes `publicAddressGuard()` here so a
+   * target cannot point the scanner at its internal network.
+   */
+  urlGuard?: UrlGuard
 }
+
+/** Upper bounds for reading a paginated tools/list. */
+const MAX_TOOL_PAGES = 50
+const MAX_TOOLS = 5000
 
 const MCP_ACCEPT = 'application/json, text/event-stream'
 const CLIENT_INFO = { name: 'patchbay-audit', version: '0.1.0' }
@@ -132,8 +146,11 @@ const INITIALIZE_BODY = {
 
 export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): Promise<TargetSnapshot> {
   const timeoutMs = opts.timeoutMs ?? 5000
-  const f = opts.fetchImpl ?? fetch
   const errors: string[] = []
+  // Every request goes through one wrapper: it follows redirects by hand,
+  // attaches the user's credentials only on the scan's own origin, and asks
+  // urlGuard before each hop.
+  const f: OriginBoundFetch = originBoundFetch(opts.fetchImpl ?? fetch, url, { urlGuard: opts.urlGuard })
   const authedHeaders: Record<string, string> = opts.authHeader
     ? { [opts.authHeader.name.toLowerCase()]: opts.authHeader.value }
     : opts.authToken
@@ -157,13 +174,16 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
     rawErrors: errors,
   }
 
-  const postRpc = async (endpoint: string, body: unknown, headers: Record<string, string> = {}): Promise<Response | null> => {
+  // `secret` headers (the user's credentials, a probe token) are bound to
+  // the scan's origin; `plain` headers travel with every hop.
+  const postRpc = async (endpoint: string, body: unknown, secret: Record<string, string> = {}, plain: Record<string, string> = {}): Promise<Response | null> => {
     const ctl = new AbortController()
     const t = setTimeout(() => ctl.abort(), timeoutMs)
     try {
       return await f(endpoint, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', accept: MCP_ACCEPT, ...authedHeaders, ...headers },
+        headers: { 'content-type': 'application/json', accept: MCP_ACCEPT, ...plain },
+        credentials_: { ...authedHeaders, ...secret },
         body: JSON.stringify(body),
         signal: ctl.signal,
       })
@@ -181,7 +201,8 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
     try {
       return await f(endpoint, {
         method: 'GET',
-        headers: { accept: 'text/event-stream', ...authedHeaders },
+        headers: { accept: 'text/event-stream' },
+        credentials_: authedHeaders,
         signal: ctl.signal,
       })
     } catch (e) {
@@ -190,6 +211,12 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
     } finally {
       clearTimeout(t)
     }
+  }
+
+  /** True when the response is a JSON-RPC answer that carries a result. */
+  const answeredWithResult = async (res: Response | null): Promise<boolean> => {
+    if (!res || !res.ok || !streamOk(res)) return false
+    return (await readRpc<unknown>(res.clone(), [], 'probe')).kind === 'result'
   }
 
   const streamOk = (res: Response | null): boolean => {
@@ -253,6 +280,19 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
       break
     }
     if (streamOk(res)) {
+      // HTTP 200 is not yet an answer: a server may refuse inside the
+      // JSON-RPC envelope. A refused initialize is a reachable MCP server
+      // that did not initialize.
+      const initRpc = await readRpc<unknown>(res.clone(), [], 'initialize')
+      if (initRpc.kind === 'error') {
+        endpoint = candidate
+        probe.reachable = true
+        probe.transport = 'streamable-http'
+        if (isAuthRpcError(initRpc)) probe.authRequired = true
+        errors.push(`initialize refused: ${initRpc.message.slice(0, 300)}`)
+        initRes = res
+        break
+      }
       endpoint = candidate
       probe.reachable = true
       probe.transport = 'streamable-http'
@@ -330,12 +370,44 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
   probe.effectiveEndpoint = endpoint
 
   if (endpoint && !probe.authRequired && probe.transport !== 'legacy-sse' && !opts.metadataOnly) {
-    const listRes = await postRpc(endpoint, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-    if (listRes && listRes.ok && streamOk(listRes)) {
+    // tools/list is paginated: a server may return part of its catalog and
+    // a nextCursor. Reading only the first page hides every tool after it,
+    // so follow the cursor to the end (bounded).
+    const seenCursors = new Set<string>()
+    let cursor: string | undefined
+    for (let page = 0; ; page++) {
+      const stop = (reason: string) => { if (page > 0) probe.toolsListIncomplete = { pagesRead: page, reason } }
+      const listRes = await postRpc(endpoint, { jsonrpc: '2.0', id: page === 0 ? 2 : 200 + page, method: 'tools/list', params: cursor ? { cursor } : {} })
+      if (!listRes) { stop('no response for the next page'); break }
+      if (listRes.status === 401 || listRes.status === 403) {
+        if (page === 0) probe.authRequired = true
+        stop(`HTTP ${listRes.status} on the next page`)
+        break
+      }
+      if (!(listRes.ok && streamOk(listRes))) { stop(`HTTP ${listRes.status} on the next page`); break }
+      const rpc = await readRpc<{ tools?: RemoteProbe['tools']; nextCursor?: unknown }>(listRes, errors, 'tools/list')
+      if (rpc.kind === 'error') {
+        // Refused inside the JSON-RPC envelope on HTTP 200. This is not an
+        // empty public catalog: the list was not shown.
+        if (page === 0) {
+          probe.toolsListError = rpc.message.slice(0, 300)
+          if (isAuthRpcError(rpc)) probe.authRequired = true
+        }
+        stop(`JSON-RPC error on the next page: ${rpc.message.slice(0, 120)}`)
+        break
+      }
+      if (rpc.kind === 'none') { stop('the next page carried no JSON-RPC result'); break }
       probe.toolsListOk = true
-      probe.tools = await parseTools(listRes, errors)
-    } else if (listRes && (listRes.status === 401 || listRes.status === 403)) {
-      probe.authRequired = true
+      if (Array.isArray(rpc.result?.tools)) probe.tools.push(...rpc.result.tools.filter((t) => t && typeof t.name === 'string'))
+      const next = rpc.result?.nextCursor
+      cursor = typeof next === 'string' && next.length > 0 ? next : undefined
+      if (!cursor) break
+      if (seenCursors.has(cursor)) { probe.toolsListIncomplete = { pagesRead: page + 1, reason: 'the server repeated a cursor' }; break }
+      seenCursors.add(cursor)
+      if (page + 1 >= MAX_TOOL_PAGES || probe.tools.length >= MAX_TOOLS) {
+        probe.toolsListIncomplete = { pagesRead: page + 1, reason: `stopped after ${page + 1} pages and ${probe.tools.length} tools` }
+        break
+      }
     }
 
     // resources/list + prompts/list are part of the standard MCP read-only
@@ -380,12 +452,25 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
         const t = callable[i]!
         const callRes = await postRpc(endpoint, { jsonrpc: '2.0', id: 40 + i, method: 'tools/call', params: { name: t.name, arguments: {} } })
         if (callRes && callRes.ok && streamOk(callRes)) {
-          const result = await parseJsonRpcResult<{ content?: Array<{ type?: string; text?: string }>; isError?: boolean }>(callRes, errors, 'tools/call ' + t.name)
-          t.callProbe = {
-            attempted: true,
-            outcome: result?.isError ? 'tool-error' : 'ok',
-            content: result?.content ?? [],
-            isError: result?.isError,
+          const rpc = await readRpc<{ content?: Array<{ type?: string; text?: string }>; isError?: boolean }>(callRes, errors, 'tools/call ' + t.name)
+          if (rpc.kind === 'result') {
+            const result = rpc.result
+            t.callProbe = {
+              attempted: true,
+              outcome: result?.isError ? 'tool-error' : 'ok',
+              content: result?.content ?? [],
+              isError: result?.isError,
+            }
+          } else {
+            // An "error" member and no "result" is a refusal, whatever the
+            // HTTP status says. It must never count as a successful call.
+            t.callProbe = {
+              attempted: true,
+              outcome: 'error',
+              reason: rpc.kind === 'error'
+                ? `JSON-RPC error${typeof rpc.code === 'number' ? ' ' + rpc.code : ''}: ${rpc.message.slice(0, 300)}`
+                : 'HTTP 200 without a JSON-RPC result',
+            }
           }
         } else {
           t.callProbe = {
@@ -426,23 +511,32 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
     }
   } else if (endpoint && probe.authRequired && !opts.metadataOnly) {
     const bearer = await postRpc(endpoint, { jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }, { authorization: 'Bearer patchbay-probe-token' })
-    if (bearer && bearer.ok && streamOk(bearer)) probe.acceptedAuthHeader = 'bearer'
-    if (bearer && !(bearer.ok && streamOk(bearer))) {
+    const bearerAccepted = await answeredWithResult(bearer)
+    if (bearerAccepted) probe.acceptedAuthHeader = 'bearer'
+    if (bearer && !bearerAccepted) {
       probe.invalidTokenStatus = bearer.status
       probe.invalidTokenWwwAuthenticate = bearer.headers.get('www-authenticate') ?? undefined
     }
     if (probe.acceptedAuthHeader === 'none') {
       const apiKey = await postRpc(endpoint, { jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} }, { 'x-api-key': 'patchbay-probe-key' })
-      if (apiKey && apiKey.ok && streamOk(apiKey)) probe.acceptedAuthHeader = 'api-key'
+      if (await answeredWithResult(apiKey)) probe.acceptedAuthHeader = 'api-key'
     }
   }
 
   const base = new URL(url)
   const wellKnown = async (path: string): Promise<Record<string, unknown> | undefined> => {
     try {
-      const r = await f(new URL(path, base).toString(), { method: 'GET', headers: authedHeaders, signal: AbortSignal.timeout(timeoutMs) })
+      const r = await f(new URL(path, base).toString(), { method: 'GET', credentials_: authedHeaders, signal: AbortSignal.timeout(timeoutMs) })
       if (!r.ok) return undefined
-      return (await r.json()) as Record<string, unknown>
+      const doc = (await r.json()) as unknown
+      // A catch-all handler that answers every path with HTTP 200 and a
+      // JSON-RPC envelope or an error object is not a metadata document.
+      // Read as one, `{"error": ...}` looked like Protected Resource
+      // Metadata that names no authorization server, which AUTH-001 takes
+      // as a declared public server.
+      if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return undefined
+      if ('jsonrpc' in doc || 'error' in doc) return undefined
+      return doc as Record<string, unknown>
     } catch (e) {
       errors.push(`${path}: ${(e as Error).message}`)
       return undefined
@@ -462,10 +556,12 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
   }
 
   if (endpoint) {
-    const originSpoof = await postRpc(endpoint, { jsonrpc: '2.0', id: 5, method: 'tools/list', params: {} }, { origin: 'https://attacker.example' })
+    const originSpoof = await postRpc(endpoint, { jsonrpc: '2.0', id: 5, method: 'tools/list', params: {} }, {}, { origin: 'https://attacker.example' })
     if (originSpoof) {
       if (originSpoof.status === 403 || originSpoof.status === 400) probe.originValidation = 'strict'
-      else if (streamOk(originSpoof)) probe.originValidation = 'permissive'
+      // Permissive means the request was served. A refusal inside the
+      // JSON-RPC envelope does not show how the origin was treated.
+      else if (await answeredWithResult(originSpoof)) probe.originValidation = 'permissive'
     }
   }
 
@@ -504,7 +600,8 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
       try {
         const r = await f(regEndpoint, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', ...authedHeaders },
+          headers: { 'content-type': 'application/json' },
+          credentials_: authedHeaders,
           body: JSON.stringify({
             client_name: 'patchbay-loopback-probe',
             redirect_uris: [
@@ -559,6 +656,7 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
       serverUrl: url,
       issuer,
       timeoutMs,
+      fetchImpl: f as typeof fetch,
     })
   }
 
@@ -574,6 +672,7 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
         serverUrl: url,
         issuer,
         timeoutMs,
+        fetchImpl: f as typeof fetch,
       })
     } else {
       probe.jwtAlgConfusion = { attempted: false, outcome: 'skipped', reason: 'no AS metadata' }
@@ -592,7 +691,14 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
     } else if (res.status === 401 || res.status === 403) {
       probe.audienceProbe = { attempted: true, outcome: 'rejected', httpStatus: res.status }
     } else if (streamOk(res)) {
-      probe.audienceProbe = { attempted: true, outcome: 'accepted', httpStatus: res.status }
+      // Accepted means the token got the tool list. A JSON-RPC error on
+      // HTTP 200 is a rejection with the wrong status code, not acceptance.
+      const rpc = await readRpc<unknown>(res, errors, 'tools/list')
+      probe.audienceProbe = rpc.kind === 'result'
+        ? { attempted: true, outcome: 'accepted', httpStatus: res.status }
+        : rpc.kind === 'error'
+          ? { attempted: true, outcome: 'rejected', httpStatus: res.status, reason: `JSON-RPC error: ${rpc.message.slice(0, 200)}` }
+          : { attempted: true, outcome: 'inconclusive', httpStatus: res.status, reason: 'HTTP 200 without a JSON-RPC result' }
     } else {
       probe.audienceProbe = {
         attempted: true,
@@ -615,7 +721,14 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
     } else if (res.status === 401 || res.status === 403) {
       probe.missingAudProbe = { attempted: true, outcome: 'rejected', httpStatus: res.status }
     } else if (streamOk(res)) {
-      probe.missingAudProbe = { attempted: true, outcome: 'accepted', httpStatus: res.status }
+      // Accepted means the token got the tool list. A JSON-RPC error on
+      // HTTP 200 is a rejection with the wrong status code, not acceptance.
+      const rpc = await readRpc<unknown>(res, errors, 'tools/list')
+      probe.missingAudProbe = rpc.kind === 'result'
+        ? { attempted: true, outcome: 'accepted', httpStatus: res.status }
+        : rpc.kind === 'error'
+          ? { attempted: true, outcome: 'rejected', httpStatus: res.status, reason: `JSON-RPC error: ${rpc.message.slice(0, 200)}` }
+          : { attempted: true, outcome: 'inconclusive', httpStatus: res.status, reason: 'HTTP 200 without a JSON-RPC result' }
     } else {
       probe.missingAudProbe = {
         attempted: true,
@@ -686,68 +799,64 @@ function pathCandidates(url: string): string[] {
   return [...seen]
 }
 
-async function parseTools(res: Response, errors: string[]): Promise<RemoteProbe['tools']> {
-  const ct = res.headers.get('content-type') ?? ''
-  try {
-    // The JSON-RPC response's `result.tools` is an array of whatever the
-    // server published — we want name, description, inputSchema AND
-    // annotations (for ANNOTATIONS-001). Cast to the known shape so we
-    // don't drop fields on the way through.
-    type RawTool = { name: string; description?: string; inputSchema?: Record<string, unknown>; annotations?: Record<string, unknown> }
-    const absorb = (list: RawTool[] | undefined): RemoteProbe['tools'] => list ?? []
-    if (ct.includes('text/event-stream')) {
-      const text = await res.text()
-      for (const line of text.split('\n')) {
-        if (!line.startsWith('data:')) continue
-        try {
-          const j = JSON.parse(line.slice(5).trim()) as { result?: { tools?: RawTool[] } }
-          if (j.result?.tools) return absorb(j.result.tools)
-        } catch {}
-      }
-      return []
-    }
-    const bodyText = await res.text()
-    try {
-      const j = JSON.parse(bodyText) as { result?: { tools?: RawTool[] } }
-      return absorb(j.result?.tools)
-    } catch (e) {
-      errors.push(`tools/list body: ${bodyText.slice(0, 2000)}`)
-      errors.push(`tools/list parse: ${(e as Error).message}`)
-      return []
-    }
-  } catch (e) {
-    errors.push(`tools/list parse: ${(e as Error).message}`)
-    return []
-  }
-}
+type Rpc<T> =
+  | { kind: 'result'; result: T }
+  | { kind: 'error'; code?: number; message: string }
+  | { kind: 'none' }
 
-async function parseJsonRpcResult<T>(res: Response, errors: string[], label: string): Promise<T | undefined> {
+/**
+ * Reads one JSON-RPC answer from a JSON or SSE body. `error` when the
+ * answer carries an "error" member and no "result"; `none` when the body
+ * holds neither. HTTP 200 alone never means the request was served.
+ */
+async function readRpc<T>(res: Response, errors: string[], label: string): Promise<Rpc<T>> {
   const ct = res.headers.get('content-type') ?? ''
+  const classify = (j: unknown): Rpc<T> | undefined => {
+    if (!j || typeof j !== 'object') return undefined
+    const o = j as { result?: T; error?: unknown }
+    if (o.result !== undefined && o.result !== null) return { kind: 'result', result: o.result }
+    if (o.error !== undefined && o.error !== null) {
+      const e = o.error as { code?: unknown; message?: unknown }
+      const message = typeof e === 'string' ? e : typeof e.message === 'string' ? e.message : JSON.stringify(e)
+      return { kind: 'error', code: typeof e.code === 'number' ? e.code : undefined, message: message ?? '' }
+    }
+    return undefined
+  }
   try {
     if (ct.includes('text/event-stream')) {
       const text = await res.text()
+      let firstError: Rpc<T> | undefined
       for (const line of text.split('\n')) {
         if (!line.startsWith('data:')) continue
         try {
-          const j = JSON.parse(line.slice(5).trim()) as { result?: T }
-          if (j.result !== undefined) return j.result
+          const c = classify(JSON.parse(line.slice(5).trim()))
+          if (c?.kind === 'result') return c
+          if (c?.kind === 'error' && !firstError) firstError = c
         } catch {}
       }
-      return undefined
+      return firstError ?? { kind: 'none' }
     }
     const bodyText = await res.text()
     try {
-      const j = JSON.parse(bodyText) as { result?: T }
-      return j.result
+      return classify(JSON.parse(bodyText)) ?? { kind: 'none' }
     } catch (e) {
       errors.push(`${label} body: ${bodyText.slice(0, 2000)}`)
       errors.push(`${label} parse: ${(e as Error).message}`)
-      return undefined
+      return { kind: 'none' }
     }
   } catch (e) {
     errors.push(label + ' parse: ' + (e as Error).message)
-    return undefined
+    return { kind: 'none' }
   }
+}
+
+function isAuthRpcError(e: { code?: number; message: string }): boolean {
+  return e.code === 401 || e.code === 403 || isAuthErrorText(e.message)
+}
+
+async function parseJsonRpcResult<T>(res: Response, errors: string[], label: string): Promise<T | undefined> {
+  const rpc = await readRpc<T>(res, errors, label)
+  return rpc.kind === 'result' ? rpc.result : undefined
 }
 
 async function parseResources(res: Response, errors: string[]): Promise<NonNullable<RemoteProbe['resources']>> {
@@ -827,7 +936,7 @@ export { pathCandidates }
 
 async function runHeadlessOauthProbe(
   authServer: Record<string, unknown>,
-  f: typeof fetch,
+  f: OriginBoundFetch,
   timeoutMs: number,
   authedHeaders: Record<string, string>,
   errors: string[],
@@ -857,7 +966,8 @@ async function runHeadlessOauthProbe(
   try {
     const r = await f(regEndpoint, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...authedHeaders },
+      headers: { 'content-type': 'application/json' },
+      credentials_: authedHeaders,
       body: JSON.stringify({
         client_name: 'patchbay-headless-oauth-probe',
         redirect_uris: [registeredRedirect],
@@ -927,7 +1037,7 @@ async function runHeadlessOauthProbe(
 async function authorizeProbe(
   endpoint: string,
   params: Record<string, string>,
-  f: typeof fetch,
+  f: OriginBoundFetch,
   timeoutMs: number,
   errors: string[],
 ): Promise<HeadlessProbeOutcome> {
@@ -935,7 +1045,7 @@ async function authorizeProbe(
   try {
     const r = await f(url, {
       method: 'GET',
-      redirect: 'manual',
+      noFollow: true,
       signal: AbortSignal.timeout(timeoutMs),
     })
 

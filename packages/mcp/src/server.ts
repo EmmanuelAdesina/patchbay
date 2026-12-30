@@ -34,7 +34,7 @@ import { z } from 'zod'
 loadRepoEnv()
 
 const { loadConfig, missingLiveKeys, scanRepo, startResearch, startRun, startVerify } = await import('@patchbay-nebius/agent')
-const { auditTarget, letterGrade, scoreReport: scoreFn } = await import('@patchbay-nebius/audit-core')
+const { auditTarget, overallGrade, reportCoverage, sanitizeForTerminal, scoreReport: scoreFn } = await import('@patchbay-nebius/audit-core')
 type GeneratedFile = import('@patchbay-nebius/agent').GeneratedFile
 type Opportunity = import('@patchbay-nebius/agent').Opportunity
 type RunEvent = import('@patchbay-nebius/agent').RunEvent
@@ -282,17 +282,28 @@ registerTool(
         probeHeadlessOauth,
       })
       const num = scoreFn(report)
-      const grade = letterGrade(num)
+      // 'unknown' when the target was never evaluated: an unreachable URL has
+      // zero findings and must not read as A+.
+      const grade = overallGrade(report.snapshot, report.summary, report.findings)
+      const coverage = reportCoverage(report)
+      const notChecked = coverage.notChecked.map((c) => `\nNot checked: ${c}`).join('')
       const bySev = (['critical', 'high', 'medium', 'low', 'info'] as const)
         .map((s) => `${report.summary[s]} ${s}`)
         .filter((line) => !line.startsWith('0 '))
         .join(', ') || 'no findings'
-      const header = `${target} → Grade ${grade} (${num}/100) · ${bySev}`
+      const header = coverage.evaluated
+        ? `${target} → Grade ${grade} (${num}/100) · ${bySev}${notChecked}`
+        : `${target} → no result${notChecked}`
       const body = report.findings.length
         ? '\n\n' + report.findings.map((f) =>
-          `[${f.severity.toUpperCase()}] ${f.id}: ${f.title}\n  Evidence: ${f.evidence}\n  Fix: ${f.fix ?? '(no fix guidance)'}${f.docsUrl ? `\n  Docs: ${f.docsUrl}` : ''}`,
+          // Findings quote text the scanned server sent; strip control characters.
+          sanitizeForTerminal(`[${f.severity.toUpperCase()}] ${f.id}: ${f.title}\n  Evidence: ${f.evidence}\n  Fix: ${f.fix ?? '(no fix guidance)'}${f.docsUrl ? `\n  Docs: ${f.docsUrl}` : ''}`),
         ).join('\n\n')
-        : '\n\nEvery check passed. No findings on this scan.'
+        : !coverage.evaluated
+          ? ''
+          : coverage.notChecked.length > 0
+            ? '\n\nNo findings in what was checked.'
+            : '\n\nEvery check passed. No findings on this scan.'
       return {
         content: [{ type: 'text' as const, text: header + body }],
         structuredContent: {

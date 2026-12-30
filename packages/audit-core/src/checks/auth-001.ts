@@ -1,7 +1,7 @@
 import type { Check, CheckOutput } from '../types'
 import { allToolsReadOnlyAnnotated, hasHeavyWriteTools, hasWriteTools, isReadOnlyCatalog } from './tool-shapes'
 import { prmDeclaresNoOAuth } from './prm-posture'
-import { advertisesOAuth, anonymousCallEvidence } from '../lib/anonymous-calls'
+import { advertisesOAuth, anonymousCallEvidence, calledToolsNote } from '../lib/anonymous-calls'
 
 /**
  * Methodology metadata — read by scripts/generate-methodology-matrix.mjs
@@ -141,9 +141,13 @@ export const auth001: Check = {
         {
           id: 'AUTH-001',
           severity: 'info',
-          confidence: 'high',
-          title: 'Tool list is public, tool calls require credentials',
-          evidence: `tools/list returned ${r.tools.length} tool(s) without credentials at ${r.url}, and tool calls without credentials were refused. The catalog is open for discovery; invoking a tool needs authentication.`,
+          // A refusal is evidence for the tools that were called. It is a
+          // statement about the whole server only when every tool was called.
+          confidence: calledToolsNote(r).notCalled === 0 ? 'high' : 'medium',
+          title: calledToolsNote(r).notCalled === 0
+            ? 'Tool list is public, tool calls require credentials'
+            : 'Tool list is public, the tested tool calls require credentials',
+          evidence: `tools/list returned ${r.tools.length} tool(s) without credentials at ${r.url}, and every tool call made without credentials was refused. ${calledToolsNote(r).text}`,
           fix: 'No action needed. If the tool names or descriptions are themselves sensitive, require a token on tools/list as well.',
           docsUrl: 'https://patchbay-mcp.dev/audit/docs/auth-001',
         },

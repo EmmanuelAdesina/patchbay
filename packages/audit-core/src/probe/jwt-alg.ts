@@ -24,9 +24,10 @@ async function postToolsList(
   endpoint: string,
   token: string,
   timeoutMs: number,
+  f: typeof fetch = FETCH,
 ): Promise<{ status: number; parsedOk: boolean } | { error: string }> {
   try {
-    const r = await FETCH(endpoint, {
+    const r = await f(endpoint, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -85,6 +86,8 @@ export interface JwtAlgProbeOptions {
   /** Issuer, from the AS metadata; used verbatim in the forged token's iss. */
   issuer?: string
   timeoutMs?: number
+  /** Fetch to use for the probe's requests. Defaults to the global fetch. */
+  fetchImpl?: typeof fetch
 }
 
 /**
@@ -103,7 +106,7 @@ export async function probeJwtAlgNone(opts: JwtAlgProbeOptions): Promise<JwtAlgN
   const header = { alg: 'none', typ: 'JWT' }
   const payload = buildBasePayload(opts.serverUrl, opts.issuer)
   const token = `${b64urlEncode(JSON.stringify(header))}.${b64urlEncode(JSON.stringify(payload))}.`
-  const res = await postToolsList(opts.endpoint, token, timeout)
+  const res = await postToolsList(opts.endpoint, token, timeout, opts.fetchImpl)
   const c = classify(res)
   return { attempted: true, outcome: c.outcome, httpStatus: c.httpStatus, reason: c.reason }
 }
@@ -118,9 +121,9 @@ interface JwksKey {
   x5c?: string[]
 }
 
-async function fetchJwks(jwksUri: string, timeoutMs: number): Promise<JwksKey[] | null> {
+async function fetchJwks(jwksUri: string, timeoutMs: number, f: typeof fetch = FETCH): Promise<JwksKey[] | null> {
   try {
-    const r = await FETCH(jwksUri, { signal: AbortSignal.timeout(timeoutMs) })
+    const r = await f(jwksUri, { signal: AbortSignal.timeout(timeoutMs) })
     if (!r.ok) return null
     const j = await r.json() as { keys?: JwksKey[] }
     if (!j || !Array.isArray(j.keys)) return null
@@ -170,7 +173,7 @@ export async function probeJwtAlgConfusion(
     return { attempted: false, outcome: 'notApplicable', reason: 'no jwks_uri in AS metadata' }
   }
   const timeout = opts.timeoutMs ?? 8000
-  const keys = await fetchJwks(opts.jwksUri, timeout)
+  const keys = await fetchJwks(opts.jwksUri, timeout, opts.fetchImpl)
   if (!keys || keys.length === 0) {
     return { attempted: true, outcome: 'inconclusive', jwksUri: opts.jwksUri, reason: 'JWKS fetch failed or empty' }
   }
@@ -191,7 +194,7 @@ export async function probeJwtAlgConfusion(
   // verifier accepts.
   const sig = b64urlEncode(createHmac('sha256', pem).update(signingInput).digest())
   const token = `${signingInput}.${sig}`
-  const res = await postToolsList(opts.endpoint, token, timeout)
+  const res = await postToolsList(opts.endpoint, token, timeout, opts.fetchImpl)
   const c = classify(res)
   return {
     attempted: true,
