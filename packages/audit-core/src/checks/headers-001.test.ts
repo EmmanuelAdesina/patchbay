@@ -184,7 +184,9 @@ describe('HEADERS-001 depth: CORS (.11)', () => {
       'access-control-allow-credentials': 'true',
     })
     const one = f.find((x) => x.id === 'HEADERS-001.11')
-    expect(one?.severity).toBe('critical')
+    // Medium since 0.17.4: browsers refuse the combination, nothing is
+    // exposed through it. It is a configuration error, not a hole.
+    expect(one?.severity).toBe('medium')
     expect(one?.evidence).toMatch(/\*/)
     expect(one?.evidence).toMatch(/credentials/i)
   })

@@ -299,9 +299,14 @@ export const headers001: Check = {
     if (corsOrigin === '*' && corsCreds?.toLowerCase() === 'true') {
       findings.push({
         id: 'HEADERS-001.11',
-        severity: 'critical',
+        // Medium, not critical: browsers refuse this combination, so no
+        // browser sends credentials because of it and nothing can be read
+        // across origins through it. It is a configuration error that shows
+        // CORS was not set deliberately; the dangerous variant (the request's
+        // Origin echoed back with credentials) is a different observation.
+        severity: 'medium',
         title: 'CORS wildcard origin with credentials',
-        evidence: 'Access-Control-Allow-Origin "*" combined with Access-Control-Allow-Credentials "true". Browsers reject this combination at request time, so it ships broken. More importantly it signals an auth model where the server trusted any origin with credentials, which is usually an auth bypass.',
+        evidence: 'Access-Control-Allow-Origin "*" combined with Access-Control-Allow-Credentials "true". Browsers refuse this combination, so credentialed cross-origin requests fail and nothing is exposed through it. It is a configuration error: it shows the CORS policy was not set deliberately, and a "fix" that echoes the Origin header back for every origin would open a real hole.',
         fix: 'If this endpoint is truly public (no credentials), remove the Credentials header. Otherwise echo the Origin header back for only your allowed origins and drop the wildcard.',
       })
     }

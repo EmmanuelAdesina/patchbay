@@ -150,7 +150,7 @@ async function resolveTarget(target: string, opts: AuditOptions): Promise<Target
 
 function enrichFinding(raw: CheckOutput, target: string): Finding {
   const meta = resolveCheckMetadata(raw.id)
-  const sub = (s: string) => s.replace(/\{\{target\}\}/g, target)
+  const sub = (s: string) => substituteTarget(s, target)
   return {
     id: raw.id,
     severity: raw.severity,
@@ -165,6 +165,30 @@ function enrichFinding(raw: CheckOutput, target: string): Finding {
     reproductionSteps: raw.reproductionSteps ?? sub(meta.reproductionSteps),
     remediation: raw.remediation ?? sub(meta.remediation),
   }
+}
+
+/**
+ * Fills `{{target}}` in metadata templates. For a URL target the templates
+ * `{{target}}/.well-known/...` and `{{target}}/mcp` are not plain string
+ * joins: well-known documents live at the origin, and the target usually
+ * is the MCP endpoint already. A naive join printed
+ * `https://host/mcp/mcp` and `https://host/mcp/.well-known/...`.
+ */
+export function substituteTarget(template: string, target: string): string {
+  let origin: string | undefined
+  let endpoint = target
+  if (/^https?:\/\//i.test(target)) {
+    try {
+      const u = new URL(target)
+      origin = u.origin
+      endpoint = target.replace(/\/+$/, '')
+    } catch { /* not a URL after all */ }
+  }
+  if (!origin) return template.replace(/\{\{target\}\}/g, target)
+  return template
+    .replace(/\{\{target\}\}\/\.well-known\//g, `${origin}/.well-known/`)
+    .replace(/\{\{target\}\}\/mcp\b/g, /\/mcp$/i.test(endpoint) ? endpoint : `${endpoint}/mcp`)
+    .replace(/\{\{target\}\}/g, target)
 }
 
 function runChecks(snapshot: TargetSnapshot, checks: Check[], start: number): AuditReport {

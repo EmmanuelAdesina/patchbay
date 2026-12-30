@@ -62,8 +62,8 @@ export const CHECK_METADATA: Record<string, CheckMetadata> = {
   'AUTH-005': {
     verification: 'source-confirmed',
     affectedComponents: ['{{target}}/.well-known/oauth-authorization-server'],
-    reproductionSteps: 'GET the AS metadata. Check for presence of `registration_endpoint`.',
-    remediation: 'Expose a Dynamic Client Registration endpoint (RFC 7591) so native MCP clients can self-register without an operator pre-provisioning them.',
+    reproductionSteps: 'GET the AS metadata. Check `client_id_metadata_document_supported` and `registration_endpoint`. The finding applies when neither is present, and as an informational note when only `registration_endpoint` is.',
+    remediation: 'Support OAuth Client ID Metadata Documents and advertise them with `"client_id_metadata_document_supported": true`. An existing Dynamic Client Registration endpoint (RFC 7591) can stay for older clients.',
   },
   'AUTH-006': {
     verification: 'runtime-verified',
@@ -202,8 +202,8 @@ export const CHECK_METADATA: Record<string, CheckMetadata> = {
   'TRANSPORT-002': {
     verification: 'runtime-verified',
     affectedComponents: ['{{target}} (transport negotiation)'],
-    reproductionSteps: 'Open an SSE connection. If the server responds with the legacy SSE transport rather than streamable-http, it is on a deprecated transport.',
-    remediation: 'Migrate to the streamable-http transport introduced in the MCP 2026-07-28 spec revision. Legacy SSE support is removed in the following revision.',
+    reproductionSteps: 'POST {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}} to the MCP endpoint with the header `Origin: https://attacker.example`. If the server serves the request instead of rejecting it with HTTP 403 or 400, the finding applies.',
+    remediation: 'If browser clients can reach this endpoint, validate the Origin header against an allowlist and reject every other origin with HTTP 403. A server-to-server endpoint that no browser calls needs no change.',
   },
 
   // ===== REDIRECT posture =====
@@ -418,10 +418,14 @@ export const CHECK_METADATA: Record<string, CheckMetadata> = {
 export function resolveCheckMetadata(checkId: string): CheckMetadata {
   const m = CHECK_METADATA[checkId]
   if (m) return m
+  // Sub-findings such as RESOURCE-001.5 or HEADERS-001.7 share the entry of
+  // their check.
+  const base = CHECK_METADATA[checkId.replace(/\.\d+$/, '')]
+  if (base) return base
   return {
     verification: 'source-confirmed',
     affectedComponents: ['{{target}}'],
-    reproductionSteps: 'No reproduction steps registered for ' + checkId + ' yet. Add an entry to check-metadata.ts.',
-    remediation: 'See docsUrl on the finding for remediation.',
+    reproductionSteps: 'Re-run the scan against the same target; the evidence above names what was observed.',
+    remediation: 'See the fix on the finding and the linked documentation.',
   }
 }

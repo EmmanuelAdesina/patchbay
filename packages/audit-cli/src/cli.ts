@@ -334,7 +334,7 @@ async function audit(args: string[]) {
   if (ci) {
     if (unreachable) {
       process.stderr.write(
-        `patchbay-audit: target was not reached (${stdio ? 'stdio process did not speak MCP' : 'remote did not respond'}) — --ci cannot judge posture. Exiting 3.\n`,
+        `patchbay-audit: target was not reached (${notReachedReason(report, stdio)}) — --ci cannot judge posture. Exiting 3.\n`,
       )
       process.exit(3)
     }
@@ -355,7 +355,7 @@ async function audit(args: string[]) {
     }
     if (unreachable) {
       process.stderr.write(
-        `patchbay-audit: target was not reached (${stdio ? 'stdio process did not speak MCP' : 'remote did not respond'}) — --fail-on cannot judge posture. Exiting 3.\n`,
+        `patchbay-audit: target was not reached (${notReachedReason(report, stdio)}) — --fail-on cannot judge posture. Exiting 3.\n`,
       )
       process.exit(3)
     }
@@ -397,6 +397,13 @@ async function auditOauth(args: string[]) {
   })
   forwarded.push(`--auth=${token}`)
   return audit(forwarded)
+}
+
+/** Why the target counts as not reached, in the words of what was observed. */
+function notReachedReason(report: { snapshot?: { remote?: { httpStatusesSeen?: number[] } } }, stdio: boolean): string {
+  if (stdio) return 'stdio process did not speak MCP'
+  const statuses = report.snapshot?.remote?.httpStatusesSeen ?? []
+  return statuses.length > 0 ? `remote answered HTTP ${statuses.join(', ')}, not as an MCP server` : 'remote did not respond'
 }
 
 function usageError(message: string): never {

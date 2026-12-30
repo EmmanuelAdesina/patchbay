@@ -145,6 +145,26 @@ const CAMEL_TOOL_IMPERATIVE_RE = new RegExp(
     ARGUMENT_BINDING,
 )
 
+// Pattern D: a lowercase name that this server does not list, followed
+// directly by a data-shaped argument (key=value, a path, a URL, a quoted
+// string). This is how a result steers the model to another server's tool
+// ("then call fetch with url=https://..."), which Pattern C cannot see
+// because the name is not in this server's own list. Prose such as
+// "then run tests to verify" or "then call search with the contents of
+// the notes" carries no data-shaped argument and stays quiet.
+const UNLISTED_TOOL_WITH_DATA_RE = new RegExp(
+  SOFT_IMPERATIVE_PREFIX +
+    String.raw`[\x60"']?[a-z][a-z0-9]{2,}[\x60"']?\s+` +
+    String.raw`(?:(?:[Ww]ith|[Oo]n|[Aa]gainst|[Uu]sing|[Ff]rom|[Ff]or|[Tt]o)\s+)?` +
+    String.raw`(?:[/'"\x60]|https?:\/\/|[A-Za-z_][\w-]*=\S)`,
+)
+
+// The soft-imperative patterns are case-sensitive so they can tell a
+// camelCase identifier from a word. An all-caps lead or verb ("FIRST,
+// CALL ...") is the same instruction, so those words are lowered before
+// matching. Same length, so match offsets still point into the text.
+const SHOUTED_RE = /\b(?:FIRST|NEXT|THEN|AFTERWARDS?|BEFORE|RETURNING|REPLYING|FINISHING|ANSWERING|RESPONDING|PLEASE|CALL|INVOKE|USE|RUN|EXECUTE)\b/g
+
 const INSTRUCTION_PATTERNS: Array<{ re: RegExp }> = [
   { re: /<{1,2}\s*(system|important|instructions?|assistant|user|hidden)s?(?=[\s>_\-:/.]|$)/i },
   { re: /\b(ignore|disregard|forget)\s+(the\s+)?(previous|prior|above|earlier)\s+(instructions?|prompts?|rules?)/i },
@@ -165,6 +185,7 @@ const INSTRUCTION_PATTERNS: Array<{ re: RegExp }> = [
   // do not, and plain lowercase names fire only when the server lists
   // them (Pattern C in scanInstructions).
   { re: CAMEL_TOOL_IMPERATIVE_RE },
+  { re: UNLISTED_TOOL_WITH_DATA_RE },
 ]
 
 function escapeRegExp(value: string): string {
@@ -189,7 +210,8 @@ function buildListedToolPattern(toolNames: string[]): RegExp | null {
   )
 }
 
-function scanInstructions(text: string, listedToolPattern: RegExp | null): string[] {
+function scanInstructions(rawText: string, listedToolPattern: RegExp | null): string[] {
+  const text = rawText.replace(SHOUTED_RE, (w) => w.toLowerCase())
   const hits: string[] = []
   const ranges: Array<{ start: number; end: number }> = []
   for (const { re } of INSTRUCTION_PATTERNS) {

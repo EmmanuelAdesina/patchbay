@@ -124,7 +124,7 @@ export function ScanInfo() {
             {[
               [n(gradeStats.cohortSize), 'server URLs in registry'],
               [n(gradeStats.graded), 'reachable + graded'],
-              [n(gradeStats.authGap.heavyWriteNoAuth), 'heavy-write tools, no OAuth'],
+              [n(gradeStats.authGap.heavyWriteNoAuth), 'heavy-write tools, no auth advertised'],
               [n(gradeStats.dOrF), 'grade D or F'],
             ].map(([value, label]) => (
               <div key={label} className="flex flex-col bg-paper-card p-4">

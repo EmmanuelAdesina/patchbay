@@ -47,25 +47,47 @@ export const annotations001: Check = {
     if (tools.length === 0) return []
 
     const liars: Array<{ tool: string; why: string }> = []
+    const notes: Array<{ tool: string; why: string }> = []
     for (const t of tools) {
       if (!t.annotations) continue
       const n = (t.name ?? '').toLowerCase()
       if (!n) continue
 
       const strongDestructive = matchesAny(n, STRONG_DESTRUCTIVE_VERBS)
+      const effectful = matchesAny(n, EFFECTFUL_VERBS)
       const strongWrite = matchesAny(n, STRONG_WRITE_VERBS)
 
       if (strongDestructive && t.annotations.destructiveHint === false) {
         liars.push({ tool: t.name, why: 'name contains "' + strongDestructive + '" but destructiveHint is false' })
+      } else if (effectful && t.annotations.destructiveHint === false && t.annotations.readOnlyHint !== true) {
+        // Sending or paying adds something; it does not destroy. The spec's
+        // destructiveHint is about destructive versus additive updates, so
+        // `false` on a tool the operator does not call read-only is not a
+        // contradiction. It still matters: a client that runs
+        // non-destructive tools without asking will run this one too.
+        notes.push({ tool: t.name, why: 'name contains "' + effectful + '" and destructiveHint is false' })
       }
       if (strongWrite && t.annotations.readOnlyHint === true) {
         liars.push({ tool: t.name, why: 'name contains "' + strongWrite + '" but readOnlyHint is true' })
       }
     }
 
-    if (liars.length === 0) return []
+    if (liars.length === 0 && notes.length === 0) return []
 
     const findings: CheckOutput[] = []
+    if (notes.length > 0) {
+      findings.push({
+        id: 'ANNOTATIONS-001',
+        severity: 'medium',
+        confidence: 'medium',
+        title: 'Tool with an outside effect is marked non-destructive (' + notes.length + ' tool(s))',
+        evidence: notes.length + ' tool(s) send, pay or move something and carry destructiveHint: false: ' + notes.slice(0, 5).map((h) => h.tool + ' — ' + h.why).join('; ') + '. The annotation is not wrong in the spec\'s sense (the action adds, it does not destroy), and the tool is not marked read-only. A client that skips confirmation for non-destructive tools will still run it without asking.',
+        fix: 'Decide whether a client should ask the user before this tool runs. If yes, set destructiveHint: true or leave the hint out (the default is true). If the action is harmless to repeat and to run unasked, no change is needed.',
+        docsUrl: 'https://patchbay-mcp.dev/audit/docs/annotations-001',
+      })
+    }
+    if (liars.length === 0) return findings
+
     const sample = liars.slice(0, 5).map((h) => h.tool + ' — ' + h.why).join('; ')
     findings.push({
       id: 'ANNOTATIONS-001',
@@ -81,9 +103,18 @@ export const annotations001: Check = {
   },
 }
 
+// Verbs that take something away. `destructiveHint: false` on these
+// contradicts the name.
 const STRONG_DESTRUCTIVE_VERBS = [
   'delete', 'drop', 'remove', 'purge', 'erase', 'wipe', 'destroy',
   'revoke', 'cancel', 'kill', 'terminate', 'disable',
+]
+
+// Verbs with an effect outside the server that add rather than destroy.
+// Until 0.17.4 these were in the list above, so an honestly annotated
+// `pay_deposit` (readOnlyHint: false, destructiveHint: false) was reported
+// as a high contradiction.
+const EFFECTFUL_VERBS = [
   'send', 'transfer', 'pay', 'charge', 'refund', 'withdraw', 'move',
   'post', 'publish',
 ]

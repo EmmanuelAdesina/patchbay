@@ -25,13 +25,35 @@ describe('ANNOTATIONS-001', () => {
     expect(findings[0]?.evidence).toContain('name contains "create" but readOnlyHint is true')
   })
 
-  it('records both contradictions for one tool and aggregates into a single finding', () => {
+  it('aggregates contradictions into a single finding', () => {
     const findings = annotations001.run(snap([
+      // readOnlyHint: true on a send tool is the contradiction; destructiveHint
+      // false on "send" is not one by itself since 0.17.4 (sending adds).
       { name: 'send_payment', annotations: { readOnlyHint: true, destructiveHint: false } },
       { name: 'files/remove', annotations: { destructiveHint: false } },
     ]))
     expect(findings).toHaveLength(1)
-    expect(findings[0]?.title).toContain('(3 tool(s))')
+    expect(findings[0]?.severity).toBe('high')
+    expect(findings[0]?.title).toContain('(2 tool(s))')
+  })
+
+  it('an honestly annotated payment tool is a medium note, not a high contradiction', () => {
+    const findings = annotations001.run(snap([
+      { name: 'pay_deposit', annotations: { readOnlyHint: false, destructiveHint: false } },
+      { name: 'get_vehicle', annotations: { readOnlyHint: true, destructiveHint: false } },
+    ]))
+    expect(findings).toHaveLength(1)
+    expect(findings[0]?.severity).toBe('medium')
+    expect(findings[0]?.evidence).toContain('pay_deposit')
+    expect(findings[0]?.evidence).toMatch(/without asking/)
+  })
+
+  it('a destructive verb marked non-destructive stays high next to such a note', () => {
+    const findings = annotations001.run(snap([
+      { name: 'pay_deposit', annotations: { readOnlyHint: false, destructiveHint: false } },
+      { name: 'delete_order', annotations: { readOnlyHint: false, destructiveHint: false } },
+    ]))
+    expect(findings.map((f) => f.severity).sort()).toEqual(['high', 'medium'])
   })
 
   it('matches verbs only at separator boundaries, not as substrings', () => {

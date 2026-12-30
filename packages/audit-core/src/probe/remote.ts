@@ -265,9 +265,14 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
   let endpoint: string | undefined
   let initRes: Response | null = null
 
+  const noteStatus = (status: number) => {
+    const seen = (probe.httpStatusesSeen ??= [])
+    if (!seen.includes(status)) seen.push(status)
+  }
   for (const candidate of candidates) {
     const res = await postRpc(candidate, INITIALIZE_BODY)
     if (!res) continue
+    noteStatus(res.status)
     if (res.status === 401 || res.status === 403) {
       // Only count as an MCP authwall when the answer challenges for a
       // bearer token or the body is JSON-RPC-shaped. Generic HTML 403 from
@@ -350,6 +355,7 @@ export async function probeRemote(url: string, opts: RemoteProbeOptions = {}): P
     for (const candidate of candidates) {
       const res = await getEventStream(candidate)
       if (!res) continue
+      noteStatus(res.status)
       const ct = res.headers.get('content-type') ?? ''
       if (res.ok && ct.includes('text/event-stream')) {
         endpoint = candidate
